@@ -1,6 +1,7 @@
 package com.kakario.comicviewer.fix
 
 import android.content.Context
+import com.kakario.comicviewer.data.BrokenStore
 import android.graphics.BitmapFactory
 import com.kakario.comicviewer.data.FtpServer
 import com.kakario.comicviewer.ftp.FtpBrowser
@@ -206,10 +207,17 @@ class ArchiveDoctor private constructor(private val appContext: Context) {
 
     /** 오류 파일들을 '오류난 파일' 폴더로 옮긴다. */
     fun moveBroken(report: Report) = runFix(report, "오류 파일 옮기는 중", report.broken) { d, _, _ ->
-        val errDir = joinPath(report.path, ERROR_DIR)
-        makeDir(report.origin, errDir)
-        val taken = runCatching { list(report.origin, errDir).map { it.name }.toSet() }.getOrDefault(emptySet())
-        rename(report.origin, d.entry.path, joinPath(errDir, uniqueName(d.entry.name, taken)))
+        backupBroken(report.origin, report.path, d.entry, d.reason)
+    }
+
+    /** 깨진 파일을 숨김 폴더(.comicviewer_broken)로 옮기고 '깨진 자료' 목록에 올린다 (책장에는 안 보임). */
+    private suspend fun backupBroken(origin: ThumbOrigin, folder: String, entry: FileEntry, reason: String) {
+        val dir = joinPath(folder, ERROR_DIR)
+        makeDir(origin, dir)
+        val taken = runCatching { list(origin, dir).map { it.name }.toSet() }.getOrDefault(emptySet())
+        val to = joinPath(dir, uniqueName(entry.name, taken))
+        rename(origin, entry.path, to)
+        BrokenStore.get(appContext).add(origin.server?.id, to, entry.name, folder, reason, entry.size)
     }
 
     /** 처리하면서 따로 알려줄 말 (예: 손상된 권은 빼고 합침). */
@@ -451,15 +459,18 @@ class ArchiveDoctor private constructor(private val appContext: Context) {
                 ZipCover.listEntries(src)?.let { ZipCover.imagePages(it).isNotEmpty() } ?: false
             }
             if (!good) throw UserFacingException("합친 파일 확인에 실패했어요")
-            val hidden = joinPath(folder, ORIGINAL_DIR)
-            makeDir(origin, hidden)
-            val hiddenTaken = runCatching { list(origin, hidden).map { it.name }.toSet() }.getOrDefault(emptySet())
-            rename(origin, d.entry.path, joinPath(hidden, uniqueName(d.entry.name, hiddenTaken)))
-            rename(origin, tmp, joinPath(folder, dest))
             if (skipped.isNotEmpty()) {
+                // 깨진 권이 든 원본은 '깨진 자료'로 백업 (설정 > 깨진 자료에서 보고 지울 수 있음)
+                backupBroken(origin, folder, d.entry, "안쪽 손상: " + skipped.joinToString(", "))
                 runNotes += "'$dest' — 손상된 ${skipped.size}권은 빼고 합쳤어요: ${skipped.joinToString(", ")}\n" +
-                    "(원래 파일은 숨김 폴더 $ORIGINAL_DIR 에 그대로 있어요. 그 권은 다시 받아야 해요)"
+                    "원본은 '깨진 자료'로 옮겨 뒀어요 (설정 > 깨진 자료)"
+            } else {
+                val hidden = joinPath(folder, ORIGINAL_DIR)
+                makeDir(origin, hidden)
+                val hiddenTaken = runCatching { list(origin, hidden).map { it.name }.toSet() }.getOrDefault(emptySet())
+                rename(origin, d.entry.path, joinPath(hidden, uniqueName(d.entry.name, hiddenTaken)))
             }
+            rename(origin, tmp, joinPath(folder, dest))
         } catch (e: Exception) {
             withContext(NonCancellable) { runCatching { delete(origin, tmp) } }
             throw e
@@ -583,7 +594,8 @@ class ArchiveDoctor private constructor(private val appContext: Context) {
 
     companion object {
         const val ORIGINAL_DIR = ".comicviewer_original"
-        const val ERROR_DIR = "오류난 파일"
+        /** 깨진 자료 보관 숨김 폴더 (책장에 안 보임, 설정 > 깨진 자료에서 관리) */
+        const val ERROR_DIR = ".comicviewer_broken"
         private val INNER_ZIP = setOf("zip", "cbz")
         private val OTHER_ARCHIVE = setOf("rar", "cbr", "7z", "cb7", "alz", "egg", "tar", "gz")
 

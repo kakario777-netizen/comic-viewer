@@ -157,7 +157,7 @@ fun ArchiveReportDialog(
                     if (broken.isNotEmpty()) {
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "오류 파일은 같은 폴더의 '${ArchiveDoctor.ERROR_DIR}' 폴더로 옮겨요 (지우지 않아요).",
+                            "오류 파일은 '깨진 자료'로 옮겨 책장에서 안 보이게 해요 (지우지 않아요). 설정 > 깨진 자료에서 보고 지울 수 있어요.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

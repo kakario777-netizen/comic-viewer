@@ -254,6 +254,30 @@ fun SettingsScreen(
 
             Divider()
 
+            // ── 깨진 자료 (압축 오류 검사에서 숨김 폴더로 옮겨 둔 파일)
+            SectionTitle("깨진 자료")
+            val brokenCount by com.kakario.comicviewer.data.BrokenStore.get(context).items.collectAsState()
+            var brokenOpen by remember { mutableStateOf(false) }
+            if (brokenOpen) BrokenItemsDialog(onClose = { brokenOpen = false })
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("깨진 자료 ${brokenCount.size}개", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onBackground)
+                    Text(
+                        "책장에는 안 보이게 숨겨 둔 깨진 압축파일",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                OutlinedButton(onClick = { brokenOpen = true }) { Text("열기") }
+            }
+
+            Divider()
+
             SectionTitle("앱 정보")
             val updater = remember { Updater.get(context) }
             val upState by updater.state.collectAsState()
