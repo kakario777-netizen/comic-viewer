@@ -212,6 +212,9 @@ class ArchiveDoctor private constructor(private val appContext: Context) {
         rename(report.origin, d.entry.path, joinPath(errDir, uniqueName(d.entry.name, taken)))
     }
 
+    /** 처리하면서 따로 알려줄 말 (예: 손상된 권은 빼고 합침). */
+    private val runNotes = java.util.Collections.synchronizedList(mutableListOf<String>())
+
     private fun runFix(
         report: Report,
         title: String,
@@ -221,6 +224,7 @@ class ArchiveDoctor private constructor(private val appContext: Context) {
         if (items.isEmpty()) return
         job?.cancel()
         job = scope.launch {
+            runNotes.clear()
             var ok = 0
             val failed = mutableListOf<String>()
             val handled = mutableSetOf<String>()
@@ -246,6 +250,7 @@ class ArchiveDoctor private constructor(private val appContext: Context) {
             val msg = buildString {
                 append("$title — ${ok}개 완료")
                 if (failed.isNotEmpty()) append("\n실패 ${failed.size}개:\n" + failed.joinToString("\n"))
+                if (runNotes.isNotEmpty()) append("\n\n" + runNotes.joinToString("\n"))
             }
             _state.value = State.Done(report.key, msg.replace(" 중 —", " —"))
         }
@@ -338,6 +343,7 @@ class ArchiveDoctor private constructor(private val appContext: Context) {
         }
         var written = 0L
         var images = 0
+        val skipped = mutableListOf<String>()
         // 안쪽 ZIP 하나를 열어서 block에 스트림으로 넘김
         suspend fun openInner(i: Int, block: (InputStream) -> Unit) {
             val inner = d.inner[i]
@@ -376,6 +382,13 @@ class ArchiveDoctor private constructor(private val appContext: Context) {
                     if (tf.length() != d.inner[i].size) {
                         throw UserFacingException("'$innerName'을 끝까지 꺼내지 못했어요 (${tf.length()}/${d.inner[i].size})")
                     }
+                    // 먼저 전부 읽어 보며 확인 (손상된 권이면 여기서 걸러서 합친 파일에 반쪽짜리가 안 들어가게)
+                    openZip(tf).use { zf ->
+                        for (e in zf.entries().toList()) {
+                            if (e.isDirectory) continue
+                            zf.getInputStream(e).use { inp -> while (inp.read(buf) >= 0) { /* CRC 확인 */ } }
+                        }
+                    }
                     openZip(tf).use { zf ->
                         var lastMb = -1L
                         for (e in zf.entries().toList()) {
@@ -400,10 +413,10 @@ class ArchiveDoctor private constructor(private val appContext: Context) {
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
-                } catch (e: UserFacingException) {
-                    throw e
                 } catch (e: Exception) {
-                    throw UserFacingException("안쪽 '$innerName'을 읽다가 문제가 생겼어요: ${e.message ?: e.javaClass.simpleName}")
+                    // 이 권만 손상 → 빼고 계속 (원본은 숨김 폴더에 그대로 남음)
+                    skipped += innerName
+                    progress("${i + 1}/${d.inner.size} '$innerName' 손상 — 건너뜀")
                 } finally {
                     tf.delete()
                 }
@@ -427,7 +440,12 @@ class ArchiveDoctor private constructor(private val appContext: Context) {
             } else withContext(Dispatchers.IO) {
                 FileOutputStream(tmp).use { writeAll(it) }
             }
-            if (images == 0) throw UserFacingException("안쪽 압축에서 이미지를 찾지 못했어요")
+            if (images == 0) {
+                throw UserFacingException(
+                    if (skipped.isNotEmpty()) "안쪽 압축이 모두 손상돼 있어요 (${skipped.size}개)"
+                    else "안쪽 압축에서 이미지를 찾지 못했어요"
+                )
+            }
             progress("확인하는 중")
             val good = withSource(origin, tmp, written) { src ->
                 ZipCover.listEntries(src)?.let { ZipCover.imagePages(it).isNotEmpty() } ?: false
@@ -438,6 +456,10 @@ class ArchiveDoctor private constructor(private val appContext: Context) {
             val hiddenTaken = runCatching { list(origin, hidden).map { it.name }.toSet() }.getOrDefault(emptySet())
             rename(origin, d.entry.path, joinPath(hidden, uniqueName(d.entry.name, hiddenTaken)))
             rename(origin, tmp, joinPath(folder, dest))
+            if (skipped.isNotEmpty()) {
+                runNotes += "'$dest' — 손상된 ${skipped.size}권은 빼고 합쳤어요: ${skipped.joinToString(", ")}\n" +
+                    "(원래 파일은 숨김 폴더 $ORIGINAL_DIR 에 그대로 있어요. 그 권은 다시 받아야 해요)"
+            }
         } catch (e: Exception) {
             withContext(NonCancellable) { runCatching { delete(origin, tmp) } }
             throw e
