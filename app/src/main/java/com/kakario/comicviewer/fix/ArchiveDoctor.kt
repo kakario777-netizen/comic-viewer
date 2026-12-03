@@ -50,7 +50,7 @@ import java.util.zip.InflaterInputStream
  *  - 2중 압축은 (물어본 뒤) 안쪽 ZIP을 꺼내 일반 만화 파일로 바꾸고, 원본은 숨김 폴더(.comicviewer_original)로 옮긴다.
  *  - 오류 파일은 (물어본 뒤) 같은 폴더의 '오류난 파일' 폴더로 옮긴다.
  */
-class ArchiveDoctor private constructor(context: Context) {
+class ArchiveDoctor private constructor(private val appContext: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     enum class Kind { OK, NESTED, BROKEN, UNKNOWN }
@@ -307,6 +307,10 @@ class ArchiveDoctor private constructor(context: Context) {
         }
     }
 
+    /** 한글(CP949) 이름이 깨지지 않게 열고, 안 되면 UTF-8로. */
+    private fun openZip(f: File): java.util.zip.ZipFile =
+        runCatching { java.util.zip.ZipFile(f, koreanCharset) }.getOrElse { java.util.zip.ZipFile(f) }
+
     /**
      * 한 압축파일로 합치기: 안쪽 ZIP 1, 2, 3… 의 이미지들을 폴더(1/, 2/, 3/…)로 나눠 새 ZIP 하나에 담는다.
      * 원본은 숨김 폴더로. (전체를 폰에 받아두지 않고 흘려서 바로 씀)
@@ -358,30 +362,50 @@ class ArchiveDoctor private constructor(context: Context) {
             }
             val zos = ZipOutputStream(BufferedOutputStream(counted, 256 * 1024))
             zos.setLevel(Deflater.NO_COMPRESSION) // 이미지는 이미 압축돼 있어서 다시 압축 안 함 (빠름)
+            // 안쪽 ZIP을 하나씩 폰 임시 파일로 꺼낸 뒤 목차(central directory)로 읽는다.
+            // (흘려 읽기(ZipInputStream)는 압축 도구에 따라 'invalid stored block lengths'로 실패하는 경우가 있음)
+            val tmpDir = File(appContext.cacheDir, "merge").apply { mkdirs(); listFiles()?.forEach { it.delete() } }
+            val buf = ByteArray(64 * 1024)
             for (i in d.inner.indices) {
                 coroutineContext.ensureActive()
-                openInner(i) { input ->
-                    val zin = ZipInputStream(input, koreanCharset)
-                    val buf = ByteArray(64 * 1024)
-                    var lastMb = -1L
-                    while (true) {
-                        val e = zin.nextEntry ?: break
-                        if (e.isDirectory || e.name.contains("__MACOSX")) continue
-                        val name = e.name.replace('\\', '/').trimStart('/')
-                        zos.putNextEntry(ZipEntry("${dirNames[i]}/$name").apply { if (e.time > 0) time = e.time })
-                        while (true) {
-                            val n = zin.read(buf)
-                            if (n < 0) break
-                            zos.write(buf, 0, n)
-                        }
-                        zos.closeEntry()
-                        images++
-                        val mb = written / (1024 * 1024)
-                        if (mb != lastMb) {
-                            lastMb = mb
-                            progress("${i + 1}/${d.inner.size} '${dirNames[i]}' 합치는 중 · $mb MB")
+                val innerName = d.inner[i].name.substringAfterLast('/')
+                val tf = File(tmpDir, "inner$i.zip")
+                try {
+                    progress("${i + 1}/${d.inner.size} '${dirNames[i]}' 꺼내는 중")
+                    openInner(i) { input -> FileOutputStream(tf).use { input.copyTo(it, 256 * 1024) } }
+                    if (tf.length() != d.inner[i].size) {
+                        throw UserFacingException("'$innerName'을 끝까지 꺼내지 못했어요 (${tf.length()}/${d.inner[i].size})")
+                    }
+                    openZip(tf).use { zf ->
+                        var lastMb = -1L
+                        for (e in zf.entries().toList()) {
+                            if (e.isDirectory || e.name.contains("__MACOSX")) continue
+                            val name = e.name.replace('\\', '/').trimStart('/')
+                            zos.putNextEntry(ZipEntry("${dirNames[i]}/$name").apply { if (e.time > 0) time = e.time })
+                            zf.getInputStream(e).use { inp ->
+                                while (true) {
+                                    val n = inp.read(buf)
+                                    if (n < 0) break
+                                    zos.write(buf, 0, n)
+                                }
+                            }
+                            zos.closeEntry()
+                            images++
+                            val mb = written / (1024 * 1024)
+                            if (mb != lastMb) {
+                                lastMb = mb
+                                progress("${i + 1}/${d.inner.size} '${dirNames[i]}' 합치는 중 · $mb MB")
+                            }
                         }
                     }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: UserFacingException) {
+                    throw e
+                } catch (e: Exception) {
+                    throw UserFacingException("안쪽 '$innerName'을 읽다가 문제가 생겼어요: ${e.message ?: e.javaClass.simpleName}")
+                } finally {
+                    tf.delete()
                 }
             }
             zos.finish()
