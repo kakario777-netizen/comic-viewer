@@ -83,6 +83,7 @@ import kotlinx.coroutines.launch
 import com.kakario.comicviewer.transfer.FileTransfer
 import com.kakario.comicviewer.privacy.PrivateMode
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.LinearProgressIndicator
@@ -918,8 +919,8 @@ private fun ShelfTile(
                     origin, entry,
                     Modifier.align(Alignment.BottomCenter).padding(bottom = if (series != null) SERIES_H else 0.dp),
                 )
-                NewDot(origin, entry, Modifier.align(Alignment.TopEnd))
-                CensorBadges(origin, entry, Modifier.align(Alignment.TopEnd).padding(top = 22.dp, end = 4.dp))
+                NewDot(origin, entry, Modifier.align(Alignment.TopStart))
+                CensorBadges(origin, entry, Modifier.align(Alignment.TopEnd))
             }
             if (selected != null) {
                 Box(
@@ -976,34 +977,35 @@ private fun ShelfTile(
     }
 }
 
-/** 모자이크·검은띠 검사 결과: 표지 오른쪽 위에 (유모) / (검은띠). */
+/** 모자이크·띠 검사 결과: 표지 오른쪽 위 모서리에 반투명 딱지 (유모 / 검은띠 / 하얀띠, 아무것도 없으면 노모). */
 @Composable
 private fun CensorBadges(origin: ThumbOrigin, entry: FileEntry, modifier: Modifier) {
     val ctx = LocalContext.current
     val scanner = remember { com.kakario.comicviewer.censor.CensorScanner.get(ctx) }
     val version by scanner.version.collectAsState()
     val f = remember(version, entry.path, entry.size, entry.modified) { scanner.flags(origin, entry) } ?: return
-    if (f == 0) return
-    Column(modifier, horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        if (f and com.kakario.comicviewer.censor.CensorScanner.MOSAIC != 0) CensorChip("유모", Color(0xE6E65100))
-        if (f and com.kakario.comicviewer.censor.CensorScanner.BAR != 0) CensorChip("검은띠", Color(0xE6000000))
-        if (f and com.kakario.comicviewer.censor.CensorScanner.WHITE != 0) CensorChip("하얀띠", Color(0xF2FFFFFF), Color.Black)
+    val chips = buildList {
+        if (f and com.kakario.comicviewer.censor.CensorScanner.MOSAIC != 0) add(Triple("유모", Color(0x99E65100), Color.White))
+        if (f and com.kakario.comicviewer.censor.CensorScanner.BAR != 0) add(Triple("검은띠", Color(0x99000000), Color.White))
+        if (f and com.kakario.comicviewer.censor.CensorScanner.WHITE != 0) add(Triple("하얀띠", Color(0xB3FFFFFF), Color.Black))
+        if (isEmpty()) add(Triple("노모", Color(0x992E7D32), Color.White))
     }
-}
-
-@Composable
-private fun CensorChip(text: String, bg: Color, fg: Color = Color.White) {
-    Text(
-        text,
-        color = fg,
-        style = MaterialTheme.typography.labelSmall,
-        fontWeight = FontWeight.Bold,
-        modifier = Modifier
-            .clip(RoundedCornerShape(5.dp))
-            .background(bg)
-            .border(1.dp, if (fg == Color.White) Color.White.copy(alpha = 0.7f) else Color.Black.copy(alpha = 0.5f), RoundedCornerShape(5.dp))
-            .padding(horizontal = 5.dp, vertical = 1.dp),
-    )
+    // 표지 모서리에 딱 붙게: 바깥 여백 없이, 위·오른쪽 모서리는 표지 둥근 모서리에 맞춤
+    Row(
+        modifier.clip(RoundedCornerShape(topEnd = 8.dp, bottomStart = 6.dp)),
+        horizontalArrangement = Arrangement.spacedBy(1.dp),
+    ) {
+        for ((text, bg, fg) in chips) {
+            Text(
+                text,
+                color = fg,
+                fontSize = 10.sp,
+                lineHeight = 12.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.background(bg).padding(horizontal = 4.dp, vertical = 1.dp),
+            )
+        }
+    }
 }
 
 /** 새 만화 표시: 올라온 지 한 달이 안 됐고 아직 안 본 책이면 표지 오른쪽 위에 빨간 점. */
@@ -1434,6 +1436,11 @@ private fun CensorEditDialog(origin: ThumbOrigin, entry: FileEntry, onClose: () 
                         Text(label)
                     }
                 }
+                Text(
+                    "아무것도 체크하지 않고 저장하면 '노모'로 표시돼요.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 Spacer(Modifier.height(6.dp))
                 Text(
                     when {
