@@ -31,23 +31,22 @@ object CensorDetector {
 
     // ───────────────────────── 모자이크
 
+    // (창 크기, 이동 간격, 찾을 칸 크기). 칸이 창 안에 3줄 이상 들어가야 함
     private val TIERS = arrayOf(
-        Triple(40, 12, 5..10),
-        Triple(64, 24, 11..20),
-        Triple(128, 48, 21..40),
+        Triple(32, 8, 4..10),
+        Triple(64, 16, 11..21),
+        Triple(128, 32, 22..42),
+        Triple(192, 48, 43..64),
     )
 
-    /** 모자이크로 보이는 창(구역) 수. */
+    /**
+     * 모자이크로 보이는 창(구역) 수.
+     * 원본 크기 그대로 본다 — 줄여서 보면 칸 경계가 뭉개져서 놓치기 쉬움.
+     */
     private fun mosaic(g: IntArray, w: Int, h: Int): Int {
-        val dx = IntArray(w * h)
-        val dy = IntArray(w * h)
-        for (y in 0 until h) {
-            val r = y * w
-            for (x in 1 until w) dx[r + x] = abs(g[r + x] - g[r + x - 1])
-            if (y > 0) for (x in 0 until w) dy[r + x] = abs(g[r + x] - g[r - w + x])
-        }
         var found = 0
         for ((ws, step, sizes) in TIERS) {
+            if (ws > w || ws > h) continue
             val col = FloatArray(ws)
             val row = FloatArray(ws)
             var y0 = 0
@@ -55,20 +54,19 @@ object CensorDetector {
                 var x0 = 0
                 while (x0 + ws <= w) {
                     java.util.Arrays.fill(col, 0f)
-                    java.util.Arrays.fill(row, 0f)
                     var any = 0
                     for (yy in 0 until ws) {
                         val r = (y0 + yy) * w + x0
                         var rs = 0
                         for (xx in 0 until ws) {
-                            col[xx] += dx[r + xx].toFloat()
-                            rs += dy[r + xx]
+                            if (xx > 0) col[xx] += abs(g[r + xx] - g[r + xx - 1]).toFloat()
+                            if (yy > 0) rs += abs(g[r + xx] - g[r + xx - w])
                         }
-                        row[yy] = rs.toFloat()
+                        row[yy] = rs.toFloat() / ws
                         any += rs
                     }
                     if (any > 0) {
-                        for (i in 0 until ws) { col[i] /= ws; row[i] /= ws }
+                        for (i in 0 until ws) col[i] /= ws
                         for (b in sizes) {
                             if (ws / b < 3) continue
                             if (gridLike(col, ws, b) && gridLike(row, ws, b)) { found++; break }
@@ -82,7 +80,7 @@ object CensorDetector {
         return found
     }
 
-    /** 간격 b마다 강한 경계가 있고 나머지는 거의 평평한지. */
+    /** 간격 b마다 뚜렷한 경계가 있고 칸 안은 거의 평평한지 (JPEG 잡티는 조금 봐줌). */
     private fun gridLike(prof: FloatArray, ws: Int, b: Int): Boolean {
         for (o in 0 until b) {
             var lineSum = 0f; var lineN = 0; var strong = 0
@@ -91,7 +89,7 @@ object CensorDetector {
                 val v = prof[i]
                 if (i % b == o) {
                     lineSum += v; lineN++
-                    if (v > 6f) strong++
+                    if (v > 5f) strong++
                 } else {
                     otherSum += v; otherN++
                 }
@@ -99,42 +97,51 @@ object CensorDetector {
             if (lineN < 3 || otherN == 0) continue
             val lm = lineSum / lineN
             val om = otherSum / otherN
-            if (om < 2.5f && lm > 10f && strong >= lineN * 0.8f) return true
+            if (om < 4f && lm > maxOf(8f, om * 3f + 5f) && strong >= lineN * 0.7f) return true
         }
         return false
     }
 
-    // ───────────────────────── 검은 띠
+    // ───────────────────────── 검은 띠 · 하얀 띠 · 지움
 
-    /** 검은(또는 하얀) 띠로 보이는 덩어리 수. 계산을 줄이려고 긴 변 800px 정도로 줄여서 본다. */
-    /** 반환: (띠 수, 지움 면 수) */
+    /** 덩어리 하나의 모양 정보 (기울어진 사각형으로 본 것). */
+    private class Shape(
+        val kind: Int,        // 1 띠(가늘고 긴 막대) / 2 지움(넓은 면)
+        val strict: Boolean,  // 혼자서도 확실한지 (아니면 나란히 여러 개일 때만 인정)
+        val cx: Double, val cy: Double,
+        val angle: Double,    // 긴 축 방향 (라디안, 0~π)
+        val minor: Double,    // 두께
+        val major: Double,    // 길이
+    )
+
+    /**
+     * 반환: (띠 수, 지움 면 수). 긴 변 1600px 정도로 줄여서 본다.
+     * 하얀 띠는 여러 줄이 나란히 반복되는 경우가 많아서, 혼자로는 애매해도 비슷한 방향·두께로 나란히 2개 이상이면 띠로 인정.
+     */
     private fun bars(g0: IntArray, w0: Int, h0: Int, white: Boolean): Pair<Int, Int> {
-        val s = maxOf(1, (maxOf(w0, h0) + 799) / 800)
+        val s = maxOf(1, (maxOf(w0, h0) + 1599) / 1600)
         val w = w0 / s
         val h = h0 / s
         if (w < 50 || h < 50) return 0 to 0
         val g = IntArray(w * h)
         for (y in 0 until h) for (x in 0 until w) g[y * w + x] = g0[(y * s) * w0 + x * s]
-        val black = BooleanArray(w * h) { if (white) g[it] > 238 else g[it] < 40 } // 띠 색 칸
+        val mask = BooleanArray(w * h) { if (white) g[it] > 232 else g[it] < 45 } // 띠 색 칸
         val seen = BooleanArray(w * h)
         val total = w * h
-        val minArea = (total * 0.0003).toInt().coerceAtLeast(40)
+        val minArea = (total * 0.00012).toInt().coerceAtLeast(30)
         val maxArea = (total * 0.06).toInt()
         val stack = IntArray(total)
         val compX = IntArray(maxArea + 1)
         val compY = IntArray(maxArea + 1)
-        var bars = 0
-        var erases = 0
+        val shapes = ArrayList<Shape>()
         for (start in 0 until total) {
-            if (!black[start] || seen[start]) continue
-            // 덩어리 하나 모으기
+            if (!mask[start] || seen[start]) continue
             var sp = 0
             stack[sp++] = start
             seen[start] = true
             var n = 0
             var tooBig = false
             var touchesEdge = false
-            var minX = w; var maxX = 0; var minY = h; var maxY = 0
             while (sp > 0) {
                 val p = stack[--sp]
                 val x = p % w
@@ -142,28 +149,43 @@ object CensorDetector {
                 if (n <= maxArea) { compX[n] = x; compY[n] = y } else tooBig = true
                 n++
                 if (x == 0 || y == 0 || x == w - 1 || y == h - 1) touchesEdge = true
-                if (x < minX) minX = x; if (x > maxX) maxX = x
-                if (y < minY) minY = y; if (y > maxY) maxY = y
-                if (x > 0) { val q = p - 1; if (black[q] && !seen[q]) { seen[q] = true; stack[sp++] = q } }
-                if (x < w - 1) { val q = p + 1; if (black[q] && !seen[q]) { seen[q] = true; stack[sp++] = q } }
-                if (y > 0) { val q = p - w; if (black[q] && !seen[q]) { seen[q] = true; stack[sp++] = q } }
-                if (y < h - 1) { val q = p + w; if (black[q] && !seen[q]) { seen[q] = true; stack[sp++] = q } }
+                if (x > 0) { val q = p - 1; if (mask[q] && !seen[q]) { seen[q] = true; stack[sp++] = q } }
+                if (x < w - 1) { val q = p + 1; if (mask[q] && !seen[q]) { seen[q] = true; stack[sp++] = q } }
+                if (y > 0) { val q = p - w; if (mask[q] && !seen[q]) { seen[q] = true; stack[sp++] = q } }
+                if (y < h - 1) { val q = p + w; if (mask[q] && !seen[q]) { seen[q] = true; stack[sp++] = q } }
             }
             if (tooBig || touchesEdge || n < minArea) continue
-            when (shapeKind(compX, compY, n, w, h, g, black, minX, maxX, minY, maxY, white)) {
-                1 -> bars++
-                2 -> erases++
+            shape(compX, compY, n, w, h, g, mask, white)?.let { shapes += it }
+        }
+        // 혼자 확실한 것 + 나란히 반복되는 띠
+        var bars = 0
+        var erases = 0
+        for ((i, a) in shapes.withIndex()) {
+            if (a.kind == 2) { if (a.strict) erases++; continue }
+            if (a.strict) { bars++; continue }
+            val hasTwin = shapes.withIndex().any { (j, b) ->
+                j != i && b.kind == 1 && parallel(a, b)
             }
+            if (hasTwin) bars++
         }
         return bars to erases
     }
 
-    /** 0 = 아님, 1 = 띠(가늘고 긴 막대), 2 = 지움(넓은 면을 반듯하게 칠함) */
-    private fun shapeKind(
-        xs: IntArray, ys: IntArray, n: Int, w: Int, h: Int, g: IntArray, black: BooleanArray,
-        minX: Int, maxX: Int, minY: Int, maxY: Int, white: Boolean,
-    ): Int {
-        // 방향(기울기) 구하기: 좌표의 분산으로 긴 축 찾기
+    /** 비슷한 방향·두께로 가까이 나란히 있는지. */
+    private fun parallel(a: Shape, b: Shape): Boolean {
+        var d = abs(a.angle - b.angle)
+        if (d > Math.PI / 2) d = Math.PI - d
+        if (d > Math.toRadians(12.0)) return false
+        val tr = if (a.minor > b.minor) a.minor / b.minor else b.minor / a.minor
+        if (tr > 2.2) return false
+        val dist = sqrt((a.cx - b.cx) * (a.cx - b.cx) + (a.cy - b.cy) * (a.cy - b.cy))
+        return dist < maxOf(a.major, b.major) * 1.2 + (a.minor + b.minor) * 3
+    }
+
+    private fun shape(
+        xs: IntArray, ys: IntArray, n: Int, w: Int, h: Int, g: IntArray, mask: BooleanArray, white: Boolean,
+    ): Shape? {
+        // 방향(기울기): 좌표의 분산으로 긴 축 찾기
         var mx = 0.0; var my = 0.0
         for (i in 0 until n) { mx += xs[i]; my += ys[i] }
         mx /= n; my /= n
@@ -177,7 +199,7 @@ object CensorDetector {
         val l1 = tr / 2 + sqrt(maxOf(0.0, tr * tr / 4 - det))
         var ux = if (abs(sxy) > 1e-9) l1 - syy else if (sxx >= syy) 1.0 else 0.0
         var uy = if (abs(sxy) > 1e-9) sxy else if (sxx >= syy) 0.0 else 1.0
-        val len = sqrt(ux * ux + uy * uy).takeIf { it > 0 } ?: return 0
+        val len = sqrt(ux * ux + uy * uy).takeIf { it > 0 } ?: return null
         ux /= len; uy /= len
         var minU = Double.MAX_VALUE; var maxU = -Double.MAX_VALUE
         var minV = Double.MAX_VALUE; var maxV = -Double.MAX_VALUE
@@ -190,34 +212,57 @@ object CensorDetector {
         }
         val major = maxU - minU + 1
         val minor = maxV - minV + 1
-        if (minor < 4 || major < 12) return 0
-        if (major > 0.35 * maxOf(w, h)) return 0                    // 칸 테두리처럼 긴 줄·큰 면은 제외
-        if (n / (major * minor) < 0.9) return 0                     // 반듯하게 꽉 찬 사각형
-        val isBarShape = major / minor >= 2.0                       // 가늘고 길면 띠, 아니면 '지움' 후보
-        if (!isBarShape && n < w * h * 0.001) return 0              // 지움은 어느 정도 넓어야
-        // 주변 띠(3px): 검은 데가 적고, 하얀 바탕만 있지 않고 그림이 있어야 함
-        val m = 3
-        val x0 = maxOf(0, minX - m); val x1 = minOf(w - 1, maxX + m)
-        val y0 = maxOf(0, minY - m); val y1 = minOf(h - 1, maxY + m)
-        var ring = 0; var ringBlack = 0; var ringInk = 0
-        for (y in y0..y1) for (x in x0..x1) {
-            val inner = x in minX..maxX && y in minY..maxY
-            if (inner) continue
-            val p = y * w + x
-            ring++
-            if (black[p]) ringBlack++
-            if (g[p] < (if (white) 150 else 200)) ringInk++
+        if (minor < 3 || major < 12) return null
+        if (major > 0.35 * maxOf(w, h)) return null                // 칸 테두리처럼 긴 줄·큰 면은 제외
+        val fill = n / (major * minor)
+        if (fill < 0.85) return null                                // 반듯한 사각형
+        val isBar = major / minor >= 2.0
+        if (!isBar && n < w * h * 0.001) return null                 // 지움은 어느 정도 넓어야
+
+        // 기울어진 사각형 바로 바깥 둘레(2~3px)를 한 바퀴 돌며 주변을 본다
+        var ring = 0; var ringSame = 0; var ringInk = 0
+        val inkLimit = if (white) 160 else 200
+        for (off in intArrayOf(2, 3)) {
+            val u0 = minU - off; val u1 = maxU + off
+            val v0 = minV - off; val v1 = maxV + off
+            val perim = ((u1 - u0) + (v1 - v0)) * 2
+            val steps = perim.toInt().coerceAtLeast(8)
+            for (k in 0 until steps) {
+                val t = k.toDouble() / steps * perim
+                val (u, v) = when {
+                    t < u1 - u0 -> Pair(u0 + t, v0)
+                    t < (u1 - u0) + (v1 - v0) -> Pair(u1, v0 + (t - (u1 - u0)))
+                    t < 2 * (u1 - u0) + (v1 - v0) -> Pair(u1 - (t - (u1 - u0) - (v1 - v0)), v1)
+                    else -> Pair(u0, v1 - (t - 2 * (u1 - u0) - (v1 - v0)))
+                }
+                val x = (mx + u * ux - v * uy).toInt()
+                val y = (my + u * uy + v * ux).toInt()
+                if (x < 0 || y < 0 || x >= w || y >= h) continue
+                val p = y * w + x
+                ring++
+                if (mask[p]) ringSame++
+                if (g[p] < inkLimit) ringInk++
+            }
         }
-        if (ring == 0) return 0
-        if (ringBlack > ring * 0.35) return 0
-        // 검은 띠: 주변에 그림이 조금은 있어야 / 하얀 띠: 주변이 그림(어두운 선·톤)으로 꽤 차 있어야 (말풍선·여백 제외)
-        val needInk = when {
-            !isBarShape && white -> 0.6   // 하얗게 지운 면: 빈 칸·말풍선과 헷갈리지 않게 주변이 그림으로 꽉 차야
-            !isBarShape -> 0.25
-            white -> 0.35
-            else -> 0.12
+        if (ring == 0) return null
+        val sameFrac = ringSame.toDouble() / ring
+        val inkFrac = ringInk.toDouble() / ring
+        if (sameFrac > 0.35) return null                              // 둘레가 같은 색이면 띠가 아니라 바탕
+        val strict: Boolean
+        val ok: Boolean
+        if (isBar) {
+            val needStrict = if (white) 0.35 else 0.12
+            val needLoose = if (white) 0.2 else 0.08
+            strict = fill >= 0.9 && inkFrac >= needStrict
+            ok = strict || (major / minor >= 2.5 && inkFrac >= needLoose)
+        } else {
+            // 하얗게 지운 면: 빈 칸·말풍선과 헷갈리지 않게 주변이 그림으로 꽉 차야
+            strict = fill >= 0.9 && inkFrac >= (if (white) 0.6 else 0.25)
+            ok = strict
         }
-        if (ringInk < ring * needInk) return 0
-        return if (isBarShape) 1 else 2
+        if (!ok) return null
+        var ang = Math.atan2(uy, ux)
+        if (ang < 0) ang += Math.PI
+        return Shape(if (isBar) 1 else 2, strict, mx, my, ang, minor, major)
     }
 }

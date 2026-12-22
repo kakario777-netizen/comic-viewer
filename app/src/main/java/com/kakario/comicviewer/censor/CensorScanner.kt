@@ -210,10 +210,10 @@ class CensorScanner private constructor(private val context: Context) {
                 if (isManual(origin, entry) || skipBook) break // 검사 중에 직접 넣거나 건너뛰면 바로 멈춤
                 onPage(pi + 1, pages.size)
                 val bytes = runCatching { ZipCover.extract(src, p) }.getOrNull() ?: continue
-                val bmp = ImageCodec.decode(bytes, 1400) ?: continue
+                val bmp = ImageCodec.decode(bytes, 3200) ?: continue // 모자이크 칸이 뭉개지지 않게 원본 크기 그대로
                 val r = try { CensorDetector.analyze(bmp) } finally { bmp.recycle() }
-                if (r.mosaicWindows >= 2) mosaicPages++
-                if (r.mosaicWindows >= 3) strongMosaic = true
+                if (r.mosaicWindows >= 1) mosaicPages++
+                if (r.mosaicWindows >= 2) strongMosaic = true
                 if (r.bars >= 1) barPages++
                 if (r.bars >= 2) multiBar = true
                 if (r.whiteBars >= 1) whitePages++
