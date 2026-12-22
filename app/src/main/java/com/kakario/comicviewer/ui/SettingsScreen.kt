@@ -290,7 +290,7 @@ fun SettingsScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    "썸네일 갱신이 끝난 폴더부터 한 권씩 검사해서 표지 오른쪽 위에 (유모)·(검은띠)·(하얀띠)·(지움)을 붙여요. 검은띠·하얀띠는 그림과 헷갈려 틀릴 수 있어요. 틀리면 표지를 꾹 눌러 직접 고치세요 (직접 넣은 게 우선).",
+                    "썸네일 갱신이 끝난 폴더부터 한 권씩 검사해서 표지 오른쪽 위에 (유모)·(검은띠)·(하얀띠)·(노모)를 붙여요. 확실하지 않으면 (?)로 나와요. (지움)은 자동으로 못 찾아서 표지를 꾹 눌러 직접 표시해 주세요 (직접 넣은 게 우선).",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),

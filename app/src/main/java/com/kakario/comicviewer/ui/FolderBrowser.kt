@@ -1034,6 +1034,7 @@ private fun CensorBadges(origin: ThumbOrigin, entry: FileEntry, corner: Int, mod
         if (f and com.kakario.comicviewer.censor.CensorScanner.BAR != 0) add(Triple("검은띠", Color(0x99000000), Color.White))
         if (f and com.kakario.comicviewer.censor.CensorScanner.WHITE != 0) add(Triple("하얀띠", Color(0xB3FFFFFF), Color.Black))
         if (f and com.kakario.comicviewer.censor.CensorScanner.ERASE != 0) add(Triple("지움", Color(0x99616161), Color.White))
+        if (f == com.kakario.comicviewer.censor.CensorScanner.UNSURE) add(Triple("?", Color(0x99616161), Color.White))
         if (isEmpty()) add(Triple("노모", Color(0x992E7D32), Color.White))
     }
     // 표지 모서리에 딱 붙게: 바깥 여백 없이, 위·오른쪽 모서리는 표지 둥근 모서리에 맞춤
@@ -1463,7 +1464,7 @@ private fun SeriesBand(s: SeriesStrip, modifier: Modifier) {
 private fun CensorEditDialog(origin: ThumbOrigin, entry: FileEntry, onClose: () -> Unit) {
     val ctx = LocalContext.current
     val scanner = remember { com.kakario.comicviewer.censor.CensorScanner.get(ctx) }
-    val start = remember { scanner.flags(origin, entry) ?: 0 }
+    val start = remember { (scanner.flags(origin, entry) ?: 0) and com.kakario.comicviewer.censor.CensorScanner.UNSURE.inv() }
     var f by remember { mutableIntStateOf(start) }
     val auto = remember { scanner.autoFlags(origin, entry) }
     val wasManual = remember { scanner.isManual(origin, entry) }
@@ -1498,7 +1499,9 @@ private fun CensorEditDialog(origin: ThumbOrigin, entry: FileEntry, onClose: () 
                 Text(
                     when {
                         wasManual -> "직접 넣은 표시예요. 자동 검사는 이 책을 건너뛰어요."
-                        auto != null -> "지금은 자동 검사 결과예요. 저장하면 직접 넣은 표시가 우선이 돼요."
+                        auto != null -> (if (auto == com.kakario.comicviewer.censor.CensorScanner.UNSURE) "의심되는 쪽이 있는데 확실하지 않아요." else "지금은 자동 검사 결과예요.") +
+                            scanner.evidence(origin, entry).let { if (it.isEmpty()) "" else "\n찾은 쪽: $it" } +
+                            "\n저장하면 직접 넣은 표시가 우선이 돼요."
                         else -> "아직 검사 전이에요. 저장하면 자동 검사는 이 책을 건너뛰어요."
                     },
                     style = MaterialTheme.typography.bodySmall,
