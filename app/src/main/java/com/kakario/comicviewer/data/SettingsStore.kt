@@ -92,11 +92,12 @@ class SettingsStore(context: Context) {
         }
 
     /** 화면 가운데 두 번 탭으로 확대 (기본 꺼짐 — 켜면 가운데 탭 메뉴가 약간 늦게 뜸). */
-    /** 모자이크·검은띠 검사: 0 = 끄기, 1 = 빠르게(30쪽만), 2 = 꼼꼼히(전체 쪽) */
+    /** 모자이크·검은띠 검사: 0 = 끄기, 1 = 빠르게(40쪽 골라서, 기본), 2 = 꼼꼼히(전체 쪽) */
     var censorScan: Int
-        get() = prefs.getInt("censor_scan", 2)
+        // 전체 쪽 검사가 너무 느려 기본을 '빠르게'로 바꿈 (전에 끈 사람은 그대로 꺼짐)
+        get() = prefs.getInt("censor_scan_v2", if (prefs.getInt("censor_scan", 1) == 0) 0 else 1)
         set(value) {
-            prefs.edit().putInt("censor_scan", value).apply()
+            prefs.edit().putInt("censor_scan_v2", value).apply()
         }
 
     /** 모자이크 딱지 위치: 0 = 오른쪽 위, 1 = 왼쪽 위, 2 = 왼쪽 아래 */

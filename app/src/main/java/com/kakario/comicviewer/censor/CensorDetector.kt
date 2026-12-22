@@ -17,13 +17,16 @@ object CensorDetector {
     fun analyze(bmp: Bitmap): PageResult {
         val w = bmp.width
         val h = bmp.height
-        val px = IntArray(w * h)
-        bmp.getPixels(px, 0, w, 0, 0, w, h)
         val g = IntArray(w * h)
-        for (i in px.indices) {
-            val c = px[i]
+        bmp.getPixels(g, 0, w, 0, 0, w, h)
+        for (i in g.indices) {
+            val c = g[i]
             g[i] = (((c shr 16) and 0xFF) * 299 + ((c shr 8) and 0xFF) * 587 + (c and 0xFF) * 114) / 1000
         }
+        return analyzeGray(g, w, h)
+    }
+
+    internal fun analyzeGray(g: IntArray, w: Int, h: Int): PageResult {
         val whites = bars(g, w, h, white = true)
         // 하얀 띠가 여러 줄 반복되면 그 사이 검은 틈도 막대처럼 보인다 → 하얀 띠 곁의 검은 막대는 하얀 띠로 봄
         val blacks = bars(g, w, h, white = false).filter { b ->
@@ -51,61 +54,101 @@ object CensorDetector {
      * 모자이크로 보이는 창(구역) 수.
      * 원본 크기 그대로 본다 — 줄여서 보면 칸 경계가 뭉개져서 놓치기 쉬움.
      */
-    private fun mosaic(g: IntArray, w: Int, h: Int): Int {
+    internal fun mosaic(g: IntArray, w: Int, h: Int): Int {
         var found = 0
-        for ((ws, step, sizes) in TIERS) {
-            if (ws > w || ws > h) continue
-            val col = FloatArray(ws)
-            val row = FloatArray(ws)
-            var y0 = 0
-            while (y0 + ws <= h) {
-                var x0 = 0
-                while (x0 + ws <= w) {
-                    java.util.Arrays.fill(col, 0f)
-                    var any = 0
-                    for (yy in 0 until ws) {
-                        val r = (y0 + yy) * w + x0
-                        var rs = 0
-                        for (xx in 0 until ws) {
-                            if (xx > 0) col[xx] += abs(g[r + xx] - g[r + xx - 1]).toFloat()
-                            if (yy > 0) rs += abs(g[r + xx] - g[r + xx - w])
-                        }
-                        row[yy] = rs.toFloat() / ws
-                        any += rs
+        for ((ws, step, sizes) in TIERS) if (ws <= w && ws <= h) found += mosaicTier(g, w, h, ws, step, sizes)
+        return found
+    }
+
+    /**
+     * 창을 옮길 때마다 처음부터 다시 더하지 않고, 새로 들어온 줄만 더하고 나간 줄만 뺀다.
+     *  colSum[x]  = 지금 창 높이만큼의 가로 방향 색 차이 합
+     *  rowPref[y] = 그 줄의 세로 방향 색 차이를 왼쪽부터 쌓은 합 (줄은 ws개를 돌려 씀)
+     */
+    private fun mosaicTier(g: IntArray, w: Int, h: Int, ws: Int, step: Int, sizes: IntRange): Int {
+        val colSum = IntArray(w)
+        val rowPref = Array(ws) { IntArray(w + 1) }
+        val col = IntArray(ws)
+        val row = IntArray(ws)
+        val sum = IntArray(sizes.last)
+        val strong = IntArray(sizes.last)
+        var found = 0
+        var filled = 0 // 지금까지 더한 줄 수
+        var y0 = 0
+        while (y0 + ws <= h) {
+            for (y in maxOf(0, y0 - step) until y0) addRow(g, w, y, colSum, -1)
+            while (filled < y0 + ws) {
+                addRow(g, w, filled, colSum, 1)
+                val pref = rowPref[filled % ws]
+                if (filled > 0) {
+                    val r = filled * w
+                    var acc = 0
+                    for (x in 0 until w) {
+                        acc += abs(g[r + x] - g[r + x - w])
+                        pref[x + 1] = acc
                     }
-                    if (any > 0) {
-                        for (i in 0 until ws) col[i] /= ws
-                        for (b in sizes) {
-                            if (ws / b < 3) continue
-                            if (gridLike(col, ws, b) && gridLike(row, ws, b)) { found++; break }
-                        }
-                    }
-                    x0 += step
                 }
-                y0 += step
+                filled++
             }
+            var x0 = 0
+            while (x0 + ws <= w) {
+                for (i in 1 until ws) col[i] = colSum[x0 + i]
+                if (maybeGrid(col, ws, sizes.first)) {
+                    for (i in 1 until ws) {
+                        val pref = rowPref[(y0 + i) % ws]
+                        row[i] = pref[x0 + ws] - pref[x0]
+                    }
+                    if (maybeGrid(row, ws, sizes.first)) {
+                        for (b in sizes) {
+                            if (gridLike(col, ws, b, sum, strong) && gridLike(row, ws, b, sum, strong)) { found++; break }
+                        }
+                    }
+                }
+                x0 += step
+            }
+            y0 += step
         }
         return found
     }
 
-    /** 간격 b마다 뚜렷한 경계가 있고 칸 안은 거의 평평한지 (JPEG 잡티는 조금 봐줌). */
-    private fun gridLike(prof: FloatArray, ws: Int, b: Int): Boolean {
-        for (o in 0 until b) {
-            var lineSum = 0f; var lineN = 0; var strong = 0
-            var otherSum = 0f; var otherN = 0
-            for (i in 1 until ws) {
-                val v = prof[i]
-                if (i % b == o) {
-                    lineSum += v; lineN++
-                    if (v > 5f) strong++
-                } else {
-                    otherSum += v; otherN++
-                }
-            }
-            if (lineN < 3 || otherN == 0) continue
-            val lm = lineSum / lineN
-            val om = otherSum / otherN
-            if (om < 4f && lm > maxOf(8f, om * 3f + 5f) && strong >= lineN * 0.7f) return true
+    private fun addRow(g: IntArray, w: Int, y: Int, colSum: IntArray, sign: Int) {
+        val r = y * w
+        for (x in 1 until w) colSum[x] += sign * abs(g[r + x] - g[r + x - 1])
+    }
+
+    /** 바둑판일 수 없는 창을 값싸게 먼저 거른다 (경계가 3줄도 없거나, 평평한 데가 너무 적음). */
+    private fun maybeGrid(prof: IntArray, ws: Int, minB: Int): Boolean {
+        var lines = 0
+        var busy = 0
+        for (i in 1 until ws) {
+            if (prof[i] > 5 * ws) lines++
+            if (prof[i] >= 8 * ws) busy++
+        }
+        if (lines < 3) return false
+        return busy <= (ws - 1) / minB + 1 + (ws - 1) / 2
+    }
+
+    /** 간격 b마다 뚜렷한 경계가 있고 칸 안은 거의 평평한지 (JPEG 잡티는 조금 봐줌). prof는 창 크기로 나누기 전 합. */
+    private fun gridLike(prof: IntArray, ws: Int, b: Int, sum: IntArray, strong: IntArray): Boolean {
+        for (o in 0 until b) { sum[o] = 0; strong[o] = 0 }
+        var total = 0
+        var o = 1 % b
+        for (i in 1 until ws) {
+            val v = prof[i]
+            sum[o] += v
+            total += v
+            if (v > 5 * ws) strong[o]++
+            if (++o == b) o = 0
+        }
+        for (k in 0 until b) {
+            if (strong[k] < 3) continue
+            // k와 같은 자리(1..ws-1)의 개수
+            val n = (ws - 1 - k) / b + (if (k == 0) 0 else 1)
+            val others = ws - 1 - n
+            if (n < 3 || others == 0) continue
+            val lm = sum[k].toFloat() / ws / n
+            val om = (total - sum[k]).toFloat() / ws / others
+            if (om < 4f && lm > maxOf(8f, om * 3f + 5f) && strong[k] >= n * 0.7f) return true
         }
         return false
     }

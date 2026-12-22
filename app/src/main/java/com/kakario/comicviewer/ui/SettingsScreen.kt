@@ -264,8 +264,8 @@ fun SettingsScreen(
                 settingsStoreC.censorScan = m
                 if (m == 0) scanner.stopAll()
             }
-            RadioRow("꼼꼼히 (모든 쪽 검사, 느림)", selected = censorMode == 2) { setCensor(2) }
-            RadioRow("빠르게 (30쪽만 골라 검사)", selected = censorMode == 1) { setCensor(1) }
+            RadioRow("빠르게 (40쪽 골라 검사, 추천)", selected = censorMode == 1) { setCensor(1) }
+            RadioRow("꼼꼼히 (모든 쪽 검사, 많이 느림)", selected = censorMode == 2) { setCensor(2) }
             RadioRow("검사 안 함", selected = censorMode == 0) { setCensor(0) }
             val cornerNow by scanner.badgeCorner.collectAsState()
             Text(
