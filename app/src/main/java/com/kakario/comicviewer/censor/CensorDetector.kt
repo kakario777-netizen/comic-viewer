@@ -24,9 +24,17 @@ object CensorDetector {
             val c = px[i]
             g[i] = (((c shr 16) and 0xFF) * 299 + ((c shr 8) and 0xFF) * 587 + (c and 0xFF) * 114) / 1000
         }
-        val (b, eb) = bars(g, w, h, white = false)
-        val (wb, ew) = bars(g, w, h, white = true)
-        return PageResult(mosaic(g, w, h), b, wb, eb + ew)
+        val whites = bars(g, w, h, white = true)
+        // 하얀 띠가 여러 줄 반복되면 그 사이 검은 틈도 막대처럼 보인다 → 하얀 띠 곁의 검은 막대는 하얀 띠로 봄
+        val blacks = bars(g, w, h, white = false).filter { b ->
+            b.kind != 1 || whites.none { wt -> wt.kind == 1 && parallel(b, wt) }
+        }
+        return PageResult(
+            mosaic(g, w, h),
+            blacks.count { it.kind == 1 },
+            whites.count { it.kind == 1 },
+            blacks.count { it.kind == 2 } + whites.count { it.kind == 2 },
+        )
     }
 
     // ───────────────────────── 모자이크
@@ -115,14 +123,14 @@ object CensorDetector {
     )
 
     /**
-     * 반환: (띠 수, 지움 면 수). 긴 변 1600px 정도로 줄여서 본다.
+     * 반환: 찾은 띠·지움 모양들. 긴 변 1600px 정도로 줄여서 본다.
      * 하얀 띠는 여러 줄이 나란히 반복되는 경우가 많아서, 혼자로는 애매해도 비슷한 방향·두께로 나란히 2개 이상이면 띠로 인정.
      */
-    private fun bars(g0: IntArray, w0: Int, h0: Int, white: Boolean): Pair<Int, Int> {
+    private fun bars(g0: IntArray, w0: Int, h0: Int, white: Boolean): List<Shape> {
         val s = maxOf(1, (maxOf(w0, h0) + 1599) / 1600)
         val w = w0 / s
         val h = h0 / s
-        if (w < 50 || h < 50) return 0 to 0
+        if (w < 50 || h < 50) return emptyList()
         val g = IntArray(w * h)
         for (y in 0 until h) for (x in 0 until w) g[y * w + x] = g0[(y * s) * w0 + x * s]
         val mask = BooleanArray(w * h) { if (white) g[it] > 232 else g[it] < 45 } // 띠 색 칸
@@ -157,18 +165,17 @@ object CensorDetector {
             if (tooBig || touchesEdge || n < minArea) continue
             shape(compX, compY, n, w, h, g, mask, white)?.let { shapes += it }
         }
-        // 혼자 확실한 것 + 나란히 반복되는 띠
-        var bars = 0
-        var erases = 0
+        // 혼자 확실한 것 + 나란히 반복되는 띠 (좌표는 원본 크기로 맞춰 돌려줌)
+        val out = ArrayList<Shape>()
         for ((i, a) in shapes.withIndex()) {
-            if (a.kind == 2) { if (a.strict) erases++; continue }
-            if (a.strict) { bars++; continue }
-            val hasTwin = shapes.withIndex().any { (j, b) ->
-                j != i && b.kind == 1 && parallel(a, b)
+            val keep = when {
+                a.kind == 2 -> a.strict
+                a.strict -> true
+                else -> shapes.withIndex().any { (j, b) -> j != i && b.kind == 1 && parallel(a, b) }
             }
-            if (hasTwin) bars++
+            if (keep) out += Shape(a.kind, a.strict, a.cx * s, a.cy * s, a.angle, a.minor * s, a.major * s)
         }
-        return bars to erases
+        return out
     }
 
     /** 비슷한 방향·두께로 가까이 나란히 있는지. */
