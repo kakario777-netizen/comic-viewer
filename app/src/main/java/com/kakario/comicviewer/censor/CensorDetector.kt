@@ -11,7 +11,8 @@ import kotlin.math.sqrt
  * 검은 띠: 테두리가 반듯한 새까만 막대(기울어져도 됨) — 주변은 그림인데 그 부분만 꽉 채워 칠해진 것.
  */
 object CensorDetector {
-    data class PageResult(val mosaicWindows: Int, val bars: Int, val whiteBars: Int)
+    /** erases: 막대 모양이 아닌 넓은 면을 검게/하얗게 칠해 지운 것 */
+    data class PageResult(val mosaicWindows: Int, val bars: Int, val whiteBars: Int, val erases: Int)
 
     fun analyze(bmp: Bitmap): PageResult {
         val w = bmp.width
@@ -23,7 +24,9 @@ object CensorDetector {
             val c = px[i]
             g[i] = (((c shr 16) and 0xFF) * 299 + ((c shr 8) and 0xFF) * 587 + (c and 0xFF) * 114) / 1000
         }
-        return PageResult(mosaic(g, w, h), bars(g, w, h, white = false), bars(g, w, h, white = true))
+        val (b, eb) = bars(g, w, h, white = false)
+        val (wb, ew) = bars(g, w, h, white = true)
+        return PageResult(mosaic(g, w, h), b, wb, eb + ew)
     }
 
     // ───────────────────────── 모자이크
@@ -104,22 +107,24 @@ object CensorDetector {
     // ───────────────────────── 검은 띠
 
     /** 검은(또는 하얀) 띠로 보이는 덩어리 수. 계산을 줄이려고 긴 변 800px 정도로 줄여서 본다. */
-    private fun bars(g0: IntArray, w0: Int, h0: Int, white: Boolean): Int {
+    /** 반환: (띠 수, 지움 면 수) */
+    private fun bars(g0: IntArray, w0: Int, h0: Int, white: Boolean): Pair<Int, Int> {
         val s = maxOf(1, (maxOf(w0, h0) + 799) / 800)
         val w = w0 / s
         val h = h0 / s
-        if (w < 50 || h < 50) return 0
+        if (w < 50 || h < 50) return 0 to 0
         val g = IntArray(w * h)
         for (y in 0 until h) for (x in 0 until w) g[y * w + x] = g0[(y * s) * w0 + x * s]
         val black = BooleanArray(w * h) { if (white) g[it] > 238 else g[it] < 40 } // 띠 색 칸
         val seen = BooleanArray(w * h)
         val total = w * h
         val minArea = (total * 0.0003).toInt().coerceAtLeast(40)
-        val maxArea = (total * 0.04).toInt()
+        val maxArea = (total * 0.06).toInt()
         val stack = IntArray(total)
         val compX = IntArray(maxArea + 1)
         val compY = IntArray(maxArea + 1)
         var bars = 0
+        var erases = 0
         for (start in 0 until total) {
             if (!black[start] || seen[start]) continue
             // 덩어리 하나 모으기
@@ -145,15 +150,19 @@ object CensorDetector {
                 if (y < h - 1) { val q = p + w; if (black[q] && !seen[q]) { seen[q] = true; stack[sp++] = q } }
             }
             if (tooBig || touchesEdge || n < minArea) continue
-            if (isBar(compX, compY, n, w, h, g, black, minX, maxX, minY, maxY, white)) bars++
+            when (shapeKind(compX, compY, n, w, h, g, black, minX, maxX, minY, maxY, white)) {
+                1 -> bars++
+                2 -> erases++
+            }
         }
-        return bars
+        return bars to erases
     }
 
-    private fun isBar(
+    /** 0 = 아님, 1 = 띠(가늘고 긴 막대), 2 = 지움(넓은 면을 반듯하게 칠함) */
+    private fun shapeKind(
         xs: IntArray, ys: IntArray, n: Int, w: Int, h: Int, g: IntArray, black: BooleanArray,
         minX: Int, maxX: Int, minY: Int, maxY: Int, white: Boolean,
-    ): Boolean {
+    ): Int {
         // 방향(기울기) 구하기: 좌표의 분산으로 긴 축 찾기
         var mx = 0.0; var my = 0.0
         for (i in 0 until n) { mx += xs[i]; my += ys[i] }
@@ -168,7 +177,7 @@ object CensorDetector {
         val l1 = tr / 2 + sqrt(maxOf(0.0, tr * tr / 4 - det))
         var ux = if (abs(sxy) > 1e-9) l1 - syy else if (sxx >= syy) 1.0 else 0.0
         var uy = if (abs(sxy) > 1e-9) sxy else if (sxx >= syy) 0.0 else 1.0
-        val len = sqrt(ux * ux + uy * uy).takeIf { it > 0 } ?: return false
+        val len = sqrt(ux * ux + uy * uy).takeIf { it > 0 } ?: return 0
         ux /= len; uy /= len
         var minU = Double.MAX_VALUE; var maxU = -Double.MAX_VALUE
         var minV = Double.MAX_VALUE; var maxV = -Double.MAX_VALUE
@@ -181,10 +190,11 @@ object CensorDetector {
         }
         val major = maxU - minU + 1
         val minor = maxV - minV + 1
-        if (minor < 4 || major < 12) return false
-        if (major / minor < 2.0) return false                       // 막대 모양
-        if (major > 0.35 * maxOf(w, h)) return false                // 칸 테두리처럼 긴 줄은 제외
-        if (n / (major * minor) < 0.9) return false                 // 반듯하게 꽉 찬 사각형
+        if (minor < 4 || major < 12) return 0
+        if (major > 0.35 * maxOf(w, h)) return 0                    // 칸 테두리처럼 긴 줄·큰 면은 제외
+        if (n / (major * minor) < 0.9) return 0                     // 반듯하게 꽉 찬 사각형
+        val isBarShape = major / minor >= 2.0                       // 가늘고 길면 띠, 아니면 '지움' 후보
+        if (!isBarShape && n < w * h * 0.001) return 0              // 지움은 어느 정도 넓어야
         // 주변 띠(3px): 검은 데가 적고, 하얀 바탕만 있지 않고 그림이 있어야 함
         val m = 3
         val x0 = maxOf(0, minX - m); val x1 = minOf(w - 1, maxX + m)
@@ -198,10 +208,16 @@ object CensorDetector {
             if (black[p]) ringBlack++
             if (g[p] < (if (white) 150 else 200)) ringInk++
         }
-        if (ring == 0) return false
-        if (ringBlack > ring * 0.35) return false
+        if (ring == 0) return 0
+        if (ringBlack > ring * 0.35) return 0
         // 검은 띠: 주변에 그림이 조금은 있어야 / 하얀 띠: 주변이 그림(어두운 선·톤)으로 꽤 차 있어야 (말풍선·여백 제외)
-        if (ringInk < ring * (if (white) 0.35 else 0.12)) return false
-        return true
+        val needInk = when {
+            !isBarShape && white -> 0.6   // 하얗게 지운 면: 빈 칸·말풍선과 헷갈리지 않게 주변이 그림으로 꽉 차야
+            !isBarShape -> 0.25
+            white -> 0.35
+            else -> 0.12
+        }
+        if (ringInk < ring * needInk) return 0
+        return if (isBarShape) 1 else 2
     }
 }

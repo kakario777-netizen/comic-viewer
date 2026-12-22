@@ -204,6 +204,8 @@ class CensorScanner private constructor(private val context: Context) {
             var multiBar = false
             var whitePages = 0
             var multiWhite = false
+            var erasePages = 0
+            var multiErase = false
             for ((pi, p) in pages.withIndex()) {
                 if (isManual(origin, entry) || skipBook) break // 검사 중에 직접 넣거나 건너뛰면 바로 멈춤
                 onPage(pi + 1, pages.size)
@@ -216,15 +218,19 @@ class CensorScanner private constructor(private val context: Context) {
                 if (r.bars >= 2) multiBar = true
                 if (r.whiteBars >= 1) whitePages++
                 if (r.whiteBars >= 2) multiWhite = true
+                if (r.erases >= 1) erasePages++
+                if (r.erases >= 2) multiErase = true
                 val mosaic = strongMosaic || mosaicPages >= 2
                 val bar = barPages >= 2 || multiBar
                 val whiteBar = whitePages >= 2 || multiWhite
-                if (mosaic && bar && whiteBar) break // 다 찾았으면 더 볼 필요 없음
+                val erased = erasePages >= 2 || multiErase
+                if (mosaic && bar && whiteBar && erased) break // 다 찾았으면 더 볼 필요 없음
             }
             var f = 0
             if (strongMosaic || mosaicPages >= 2) f = f or MOSAIC
             if (barPages >= 2 || multiBar) f = f or BAR
             if (whitePages >= 2 || multiWhite) f = f or WHITE
+            if (erasePages >= 2 || multiErase) f = f or ERASE
             f
         }
     }
@@ -254,6 +260,7 @@ class CensorScanner private constructor(private val context: Context) {
         const val MOSAIC = 1
         const val BAR = 2
         const val WHITE = 4
+        const val ERASE = 8
 
         @Volatile private var instance: CensorScanner? = null
         fun get(context: Context): CensorScanner =

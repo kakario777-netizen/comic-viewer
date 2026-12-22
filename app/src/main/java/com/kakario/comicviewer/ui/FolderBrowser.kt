@@ -1033,6 +1033,7 @@ private fun CensorBadges(origin: ThumbOrigin, entry: FileEntry, corner: Int, mod
         if (f and com.kakario.comicviewer.censor.CensorScanner.MOSAIC != 0) add(Triple("유모", Color(0x99E65100), Color.White))
         if (f and com.kakario.comicviewer.censor.CensorScanner.BAR != 0) add(Triple("검은띠", Color(0x99000000), Color.White))
         if (f and com.kakario.comicviewer.censor.CensorScanner.WHITE != 0) add(Triple("하얀띠", Color(0xB3FFFFFF), Color.Black))
+        if (f and com.kakario.comicviewer.censor.CensorScanner.ERASE != 0) add(Triple("지움", Color(0x99616161), Color.White))
         if (isEmpty()) add(Triple("노모", Color(0x992E7D32), Color.White))
     }
     // 표지 모서리에 딱 붙게: 바깥 여백 없이, 위·오른쪽 모서리는 표지 둥근 모서리에 맞춤
@@ -1478,6 +1479,7 @@ private fun CensorEditDialog(origin: ThumbOrigin, entry: FileEntry, onClose: () 
                     com.kakario.comicviewer.censor.CensorScanner.MOSAIC to "유모 (모자이크)",
                     com.kakario.comicviewer.censor.CensorScanner.BAR to "검은띠",
                     com.kakario.comicviewer.censor.CensorScanner.WHITE to "하얀띠",
+                    com.kakario.comicviewer.censor.CensorScanner.ERASE to "지움 (검게·하얗게 완전히 칠함)",
                 )) {
                     Row(
                         Modifier.fillMaxWidth().clickable { toggle(bit) }.padding(vertical = 2.dp),
