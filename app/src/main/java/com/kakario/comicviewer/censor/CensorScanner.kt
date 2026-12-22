@@ -278,7 +278,7 @@ class CensorScanner private constructor(private val context: Context) {
             return logit(p) - logit(t)
         }
 
-        private fun solid(k: Int) = hits[k].size >= 3 || sure[k] >= 1
+        private fun solid(k: Int) = hits[k].size >= 2 || sure[k] >= 1
 
         @Synchronized fun flags(): Int {
             var f = 0
@@ -386,9 +386,9 @@ class CensorScanner private constructor(private val context: Context) {
         const val UNSURE = 16
 
         /** 한 쪽에 있다고 볼 점수 [검은띠, 하얀띠, 모자이크]. 실제 만화 쪽과 거기 띠를 얹은 쪽 수천 장으로 맞춘 값 */
-        private val HIT = floatArrayOf(0.96f, 0.92f, 0.92f)
+        private val HIT = floatArrayOf(0.955f, 0.90f, 0.88f)
         /** 기준보다 이만큼(로짓) 높으면 한 쪽만으로도 인정 */
-        private const val SURE = 1.3f
+        private const val SURE = 9f
 
         @Volatile private var instance: CensorScanner? = null
         fun get(context: Context): CensorScanner =
