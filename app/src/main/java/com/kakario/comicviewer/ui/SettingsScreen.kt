@@ -267,6 +267,22 @@ fun SettingsScreen(
             RadioRow("꼼꼼히 (모든 쪽 검사, 느림)", selected = censorMode == 2) { setCensor(2) }
             RadioRow("빠르게 (30쪽만 골라 검사)", selected = censorMode == 1) { setCensor(1) }
             RadioRow("검사 안 함", selected = censorMode == 0) { setCensor(0) }
+            val cornerNow by scanner.badgeCorner.collectAsState()
+            Text(
+                "표지에 딱지 붙는 자리",
+                style = MaterialTheme.typography.labelLarge,
+                modifier = Modifier.padding(start = 24.dp, top = 8.dp),
+            )
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                for ((c, label) in listOf(0 to "오른쪽 위", 1 to "왼쪽 위", 2 to "왼쪽 아래")) {
+                    androidx.compose.material3.FilterChip(
+                        selected = cornerNow == c,
+                        onClick = { scanner.setBadgeCorner(c) },
+                        label = { Text(label) },
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                }
+            }
             Row(
                 Modifier
                     .fillMaxWidth()

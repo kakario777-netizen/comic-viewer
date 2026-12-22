@@ -260,6 +260,8 @@ private fun BookPager(
         mutableIntStateOf(progress.get(bookKey).page.coerceIn(0, pageCount - 1))
     }
     var overlay by remember { mutableStateOf(false) }
+    // 화면을 눌러 메뉴가 뜨면 위 상태바·아래 네비바도 같이 보이게, 메뉴를 닫으면 다시 숨김
+    SystemBarsVisible(overlay)
     val scope = rememberCoroutineScope()
 
     key(double) {
@@ -822,6 +824,18 @@ private fun ImmersiveMode() {
             controller?.show(WindowInsetsCompat.Type.systemBars())
             view.keepScreenOn = false
         }
+    }
+}
+
+@Composable
+private fun SystemBarsVisible(show: Boolean) {
+    val view = LocalView.current
+    val activity = LocalContext.current.findActivity()
+    LaunchedEffect(show) {
+        val window = activity?.window ?: return@LaunchedEffect
+        val controller = WindowCompat.getInsetsController(window, view)
+        if (show) controller.show(WindowInsetsCompat.Type.systemBars())
+        else controller.hide(WindowInsetsCompat.Type.systemBars())
     }
 }
 

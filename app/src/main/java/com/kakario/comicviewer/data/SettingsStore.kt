@@ -99,6 +99,13 @@ class SettingsStore(context: Context) {
             prefs.edit().putInt("censor_scan", value).apply()
         }
 
+    /** 모자이크 딱지 위치: 0 = 오른쪽 위, 1 = 왼쪽 위, 2 = 왼쪽 아래 */
+    var censorBadgeCorner: Int
+        get() = prefs.getInt("censor_badge_corner", 0)
+        set(value) {
+            prefs.edit().putInt("censor_badge_corner", value).apply()
+        }
+
     var doubleTapZoom: Boolean
         get() = prefs.getBoolean("double_tap_zoom", false)
         set(value) {

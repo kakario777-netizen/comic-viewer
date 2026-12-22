@@ -96,8 +96,27 @@ class CensorScanner private constructor(private val context: Context) {
         _version.value++
     }
 
+    /** 표지 딱지 위치 (0 오른쪽 위, 1 왼쪽 위, 2 왼쪽 아래) */
+    val badgeCorner = MutableStateFlow(settings.censorBadgeCorner)
+
+    fun setBadgeCorner(c: Int) {
+        settings.censorBadgeCorner = c
+        badgeCorner.value = c
+    }
+
     // ───────── 차례 (한 번에 한 폴더)
-    data class Status(val label: String, val done: Int, val total: Int, val waiting: Int)
+    /** files: 이 폴더 책 이름과 상태 (0 대기, 1 검사 중, 2 끝) */
+    data class Status(
+        val label: String,
+        val done: Int,
+        val total: Int,
+        val waiting: Int,
+        val currentFile: String = "",
+        val page: Int = 0,
+        val pageTotal: Int = 0,
+        val files: List<Pair<String, Int>> = emptyList(),
+        val waitingLabels: List<String> = emptyList(),
+    )
 
     private val _status = MutableStateFlow<Status?>(null)
     val status: StateFlow<Status?> = _status
@@ -129,6 +148,22 @@ class CensorScanner private constructor(private val context: Context) {
     @Synchronized
     private fun next(): FolderJob? = queue.removeFirstOrNull()
 
+    @Volatile private var skipBook = false
+
+    /** 지금 검사 중인 책만 건너뛰기. */
+    fun skipCurrent() { skipBook = true }
+
+    private fun publish(job: FolderJob, i: Int, page: Int = 0, pageTotal: Int = 0) {
+        val waiting = synchronized(this) { queue.map { it.label } }
+        _status.value = Status(
+            label = job.label, done = i, total = job.zips.size, waiting = waiting.size,
+            currentFile = job.zips.getOrNull(i)?.name ?: "",
+            page = page, pageTotal = pageTotal,
+            files = job.zips.mapIndexed { k, e -> e.name to (if (k < i) 2 else if (k == i) 1 else 0) },
+            waitingLabels = waiting,
+        )
+    }
+
     private suspend fun run() {
         try {
             while (true) {
@@ -136,10 +171,12 @@ class CensorScanner private constructor(private val context: Context) {
                 for ((i, e) in job.zips.withIndex()) {
                     if (!coroutineContext.isActive) return
                     if (settings.censorScan == 0) { stopAll(); return }
-                    _status.value = Status(job.label, i, job.zips.size, synchronized(this) { queue.size })
+                    publish(job, i)
                     thumbs.paused.first { !it } // 만화 보는 중엔 쉼
                     if (flags(job.origin, e) != null) continue // 검사했거나 직접 넣은 책은 패스
-                    val r = runCatching { scanBook(job.origin, e) }
+                    skipBook = false
+                    val r = runCatching { scanBook(job.origin, e) { p, t -> publish(job, i, p, t) } }
+                    if (skipBook) { skipBook = false; continue } // 건너뛴 책은 결과 저장 안 함
                     r.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
                     // 검사하는 사이에 직접 넣었으면 자동 결과는 버림
                     if (!isManual(job.origin, e)) r.getOrNull()?.let { save(thumbs.keyFor(job.origin, e), it) }
@@ -151,7 +188,7 @@ class CensorScanner private constructor(private val context: Context) {
     }
 
     /** 책 한 권 검사. 반환: 표시 비트. */
-    private suspend fun scanBook(origin: ThumbOrigin, entry: FileEntry): Int {
+    private suspend fun scanBook(origin: ThumbOrigin, entry: FileEntry, onPage: (Int, Int) -> Unit): Int {
         val mode = settings.censorScan
         return withSource(origin, entry) { src ->
             val all = ZipCover.listEntries(src)?.let { ZipCover.imagePages(it) } ?: return@withSource 0
@@ -167,8 +204,9 @@ class CensorScanner private constructor(private val context: Context) {
             var multiBar = false
             var whitePages = 0
             var multiWhite = false
-            for (p in pages) {
-                if (isManual(origin, entry)) break // 검사 중에 직접 넣으면 바로 멈춤
+            for ((pi, p) in pages.withIndex()) {
+                if (isManual(origin, entry) || skipBook) break // 검사 중에 직접 넣거나 건너뛰면 바로 멈춤
+                onPage(pi + 1, pages.size)
                 val bytes = runCatching { ZipCover.extract(src, p) }.getOrNull() ?: continue
                 val bmp = ImageCodec.decode(bytes, 1400) ?: continue
                 val r = try { CensorDetector.analyze(bmp) } finally { bmp.recycle() }

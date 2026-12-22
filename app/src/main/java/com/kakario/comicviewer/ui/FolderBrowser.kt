@@ -83,6 +83,7 @@ import kotlinx.coroutines.launch
 import com.kakario.comicviewer.transfer.FileTransfer
 import com.kakario.comicviewer.privacy.PrivateMode
 import androidx.compose.ui.draw.alpha
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.material3.OutlinedTextField
@@ -665,13 +666,40 @@ fun FolderBrowser(
         val started = remember(target, progressStore.version) {
             progressStore.get(progressStore.keyFor(origin, target)).started
         }
+        val close = { menuFor = null }
+        val hiddenNow = hiddenSet.contains(privateMode.key(origin.tag, target.path))
+        fun toggleHide() {
+            close()
+            if (hiddenNow) {
+                privateMode.unhide(origin.tag, target.path)
+                toast("숨김을 풀었어요")
+            } else {
+                privateMode.hide(origin.tag, target.path)
+                toast(
+                    if (!privateMode.hasPin) "숨겼어요 — 위쪽 자물쇠에서 개인모드 비밀번호를 정하면 그때 다시 볼 수 있어요"
+                    else "숨겼어요 — 개인모드를 켰을 때만 보여요"
+                )
+            }
+        }
+        val organize = listOf(
+            MenuAction("이름 바꾸기", AppIcons.Rename) { close(); renaming = target },
+            MenuAction("복사", AppIcons.Copy) { close(); putClip(listOf(target), move = false) },
+            MenuAction("이동", AppIcons.Move) { close(); putClip(listOf(target), move = true) },
+            MenuAction("여러 개 선택", AppIcons.Select) { close(); selected = setOf(target.path) },
+        )
         AlertDialog(
-            onDismissRequest = { menuFor = null },
-            title = { Text(target.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+            onDismissRequest = close,
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    MenuIconBubble(if (target.isDirectory) AppIcons.Folder else AppIcons.Image, MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(10.dp))
+                    Text(target.name, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            },
             text = {
-                Column {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
                     if (target.isComicArchive) {
-                        // 파일 정보: 용량과 이미지 수 (이미지 수는 ZIP 목차만 읽어서 알아냄)
+                        // ── 파일 정보 카드
                         val count by produceState<String>("세는 중…", target) {
                             value = try {
                                 thumbs?.pageCount(origin, target)?.let { "${it}장" } ?: "알 수 없음"
@@ -681,77 +709,82 @@ fun FolderBrowser(
                                 "알 수 없음"
                             }
                         }
-                        InfoLine("용량", formatBytes(target.size))
-                        InfoLine("이미지 수", count)
                         val p = remember(target, progressStore.version) {
                             progressStore.get(progressStore.keyFor(origin, target))
                         }
-                        if (p.started) InfoLine("읽은 위치", "${p.page + 1} / ${p.total}쪽 (${p.percent}%)")
-                        Spacer(Modifier.height(8.dp))
-                        HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
-                        Spacer(Modifier.height(4.dp))
-                        FileOpsMenu(
-                            onRename = { menuFor = null; renaming = target },
-                            onCopy = { menuFor = null; putClip(listOf(target), move = false) },
-                            onMove = { menuFor = null; putClip(listOf(target), move = true) },
-                            onSelect = { menuFor = null; selected = setOf(target.path) },
-                        )
-                        MenuItem("표지 다시 만들기", icon = AppIcons.Image) {
-                            menuFor = null
-                            thumbs?.invalidate(origin, listOf(target))
-                            toast("표지를 다시 만들어요")
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .padding(vertical = 10.dp),
+                        ) {
+                            InfoCell("용량", formatBytes(target.size), Modifier.weight(1f))
+                            InfoCell("이미지", count, Modifier.weight(1f))
+                            InfoCell("읽은 곳", if (p.started) "${p.percent}%" else "안 읽음", Modifier.weight(1f))
                         }
-                        MenuItem("압축 오류 검사하기", icon = AppIcons.Warning) {
-                            menuFor = null
-                            checkArchives(path, folderName(path), listOf(target))
-                        }
-                        MenuItem("읽은 진행률 초기화", icon = AppIcons.Reset, enabled = started) {
-                            menuFor = null
-                            confirm = Confirm(target, ConfirmAction.RESET, 1)
-                        }
-                        MenuItem("모자이크·띠 표시 바꾸기", icon = AppIcons.Image) {
-                            menuFor = null
-                            censorEdit = target
-                        }
-                        HideMenuItem(target) { menuFor = null }
-                        MenuItem("파일 삭제", icon = AppIcons.Delete, color = MaterialTheme.colorScheme.error) {
-                            menuFor = null
-                            confirm = Confirm(target, ConfirmAction.DELETE, 1)
-                        }
+                        MenuSection("정리")
+                        MenuGrid(organize)
+                        MenuSection("표지 · 표시")
+                        MenuGrid(listOf(
+                            MenuAction("모자이크·띠 표시", AppIcons.Warning) { close(); censorEdit = target },
+                            MenuAction("표지 다시 만들기", AppIcons.Image) {
+                                close()
+                                thumbs?.invalidate(origin, listOf(target))
+                                toast("표지를 다시 만들어요")
+                            },
+                            MenuAction("진행률 초기화", AppIcons.Reset, enabled = started) {
+                                close(); confirm = Confirm(target, ConfirmAction.RESET, 1)
+                            },
+                            MenuAction(if (hiddenNow) "숨김 풀기" else "숨기기", if (hiddenNow) AppIcons.Visible else AppIcons.Hidden) { toggleHide() },
+                        ))
+                        MenuSection("검사")
+                        MenuGrid(listOf(
+                            MenuAction("압축 오류 검사", AppIcons.Warning) {
+                                close(); checkArchives(path, folderName(path), listOf(target))
+                            },
+                        ))
                     } else {
-                        MenuItem("썸네일 갱신하기 (없는 표지만 만들기)", icon = AppIcons.Image) {
-                            menuFor = null
-                            val added = thumbs?.requestFolder(origin, target.path, target.name) ?: false
-                            toast(
-                                if (added) "'${target.name}' 썸네일 갱신을 줄에 올렸어요 — 위쪽에 진행 표시가 떠요"
-                                else "'${target.name}'은 이미 갱신 중이거나 대기 중이에요"
-                            )
-                        }
-                        MenuItem("압축 오류 검사하기", icon = AppIcons.Warning) {
-                            menuFor = null
-                            checkArchives(target.path, target.name, null)
-                        }
-                        FileOpsMenu(
-                            onRename = { menuFor = null; renaming = target },
-                            onCopy = { menuFor = null; putClip(listOf(target), move = false) },
-                            onMove = { menuFor = null; putClip(listOf(target), move = true) },
-                            onSelect = { menuFor = null; selected = setOf(target.path) },
-                        )
                         val fav = isFavorite(target.path)
-                        MenuItem(if (fav) "즐겨찾기에서 빼기" else "즐겨찾기에 추가", icon = if (fav) AppIcons.FavoriteOn else AppIcons.Favorite) {
-                            menuFor = null
-                            toggle(target.path)
-                        }
-                        HideMenuItem(target) { menuFor = null }
-                        MenuItem("폴더 삭제", icon = AppIcons.Delete, color = MaterialTheme.colorScheme.error) {
-                            menuFor = null
-                            confirm = Confirm(target, ConfirmAction.DELETE, 1)
-                        }
+                        MenuSection("폴더")
+                        MenuGrid(listOf(
+                            MenuAction(if (fav) "즐겨찾기 빼기" else "즐겨찾기", if (fav) AppIcons.FavoriteOn else AppIcons.Favorite) {
+                                close(); toggle(target.path)
+                            },
+                            MenuAction(if (hiddenNow) "숨김 풀기" else "숨기기", if (hiddenNow) AppIcons.Visible else AppIcons.Hidden) { toggleHide() },
+                        ))
+                        MenuSection("정리")
+                        MenuGrid(organize)
+                        MenuSection("갱신 · 검사")
+                        MenuGrid(listOf(
+                            MenuAction("썸네일 갱신", AppIcons.Image) {
+                                close()
+                                val added = thumbs?.requestFolder(origin, target.path, target.name) ?: false
+                                toast(
+                                    if (added) "'${target.name}' 썸네일 갱신을 줄에 올렸어요 — 위쪽에 진행 표시가 떠요"
+                                    else "'${target.name}'은 이미 갱신 중이거나 대기 중이에요"
+                                )
+                            },
+                            MenuAction("압축 오류 검사", AppIcons.Warning) {
+                                close(); checkArchives(target.path, target.name, null)
+                            },
+                        ))
+                    }
+                    // ── 삭제는 맨 아래 따로 (실수 방지)
+                    Spacer(Modifier.height(14.dp))
+                    OutlinedButton(
+                        onClick = { close(); confirm = Confirm(target, ConfirmAction.DELETE, 1) },
+                        modifier = Modifier.fillMaxWidth(),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
+                    ) {
+                        AppIcon(AppIcons.Delete, size = 18.dp, tint = MaterialTheme.colorScheme.error)
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (target.isDirectory) "폴더 삭제" else "파일 삭제", color = MaterialTheme.colorScheme.error)
                     }
                 }
             },
             confirmButton = {},
-            dismissButton = { TextButton(onClick = { menuFor = null }) { Text("닫기") } },
+            dismissButton = { TextButton(onClick = close) { Text("닫기") } },
         )
     }
 
@@ -919,8 +952,20 @@ private fun ShelfTile(
                     origin, entry,
                     Modifier.align(Alignment.BottomCenter).padding(bottom = if (series != null) SERIES_H else 0.dp),
                 )
-                NewDot(origin, entry, Modifier.align(Alignment.TopStart))
-                CensorBadges(origin, entry, Modifier.align(Alignment.TopEnd))
+                val censorCtx = LocalContext.current
+                val corner by remember { com.kakario.comicviewer.censor.CensorScanner.get(censorCtx).badgeCorner }.collectAsState()
+                // 빨간 새 책 점은 딱지와 겹치지 않는 쪽 위 모서리에
+                NewDot(origin, entry, Modifier.align(if (corner == 1) Alignment.TopEnd else Alignment.TopStart))
+                CensorBadges(
+                    origin, entry, corner,
+                    Modifier.align(
+                        when (corner) {
+                            1 -> Alignment.TopStart
+                            2 -> Alignment.BottomStart
+                            else -> Alignment.TopEnd
+                        }
+                    ).padding(bottom = if (corner == 2) (if (series != null) SERIES_H else 0.dp) + 6.dp else 0.dp),
+                )
             }
             if (selected != null) {
                 Box(
@@ -979,7 +1024,7 @@ private fun ShelfTile(
 
 /** 모자이크·띠 검사 결과: 표지 오른쪽 위 모서리에 반투명 딱지 (유모 / 검은띠 / 하얀띠, 아무것도 없으면 노모). */
 @Composable
-private fun CensorBadges(origin: ThumbOrigin, entry: FileEntry, modifier: Modifier) {
+private fun CensorBadges(origin: ThumbOrigin, entry: FileEntry, corner: Int, modifier: Modifier) {
     val ctx = LocalContext.current
     val scanner = remember { com.kakario.comicviewer.censor.CensorScanner.get(ctx) }
     val version by scanner.version.collectAsState()
@@ -992,7 +1037,13 @@ private fun CensorBadges(origin: ThumbOrigin, entry: FileEntry, modifier: Modifi
     }
     // 표지 모서리에 딱 붙게: 바깥 여백 없이, 위·오른쪽 모서리는 표지 둥근 모서리에 맞춤
     Row(
-        modifier.clip(RoundedCornerShape(topEnd = 8.dp, bottomStart = 6.dp)),
+        modifier.clip(
+            when (corner) {
+                1 -> RoundedCornerShape(topStart = 8.dp, bottomEnd = 6.dp)
+                2 -> RoundedCornerShape(topEnd = 6.dp, bottomEnd = 6.dp)
+                else -> RoundedCornerShape(topEnd = 8.dp, bottomStart = 6.dp)
+            }
+        ),
         horizontalArrangement = Arrangement.spacedBy(1.dp),
     ) {
         for ((text, bg, fg) in chips) {
@@ -1463,4 +1514,82 @@ private fun CensorEditDialog(origin: ThumbOrigin, entry: FileEntry, onClose: () 
             }
         },
     )
+}
+
+
+/** 길게 누르기 메뉴의 버튼 하나. */
+private class MenuAction(
+    val label: String,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+    val enabled: Boolean = true,
+    val onClick: () -> Unit,
+)
+
+/** 메뉴 묶음 제목 (작은 글씨 + 가는 줄). */
+@Composable
+private fun MenuSection(title: String) {
+    Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            title,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        Spacer(Modifier.width(8.dp))
+        HorizontalDivider(Modifier.weight(1f), color = MaterialTheme.colorScheme.outlineVariant)
+    }
+}
+
+/** 동그란 아이콘 배경. */
+@Composable
+private fun MenuIconBubble(icon: androidx.compose.ui.graphics.vector.ImageVector, tint: Color, enabled: Boolean = true) {
+    Box(
+        Modifier
+            .size(40.dp)
+            .clip(CircleShape)
+            .background(tint.copy(alpha = if (enabled) 0.14f else 0.06f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        AppIcon(icon, size = 22.dp, tint = if (enabled) tint else tint.copy(alpha = 0.35f))
+    }
+}
+
+/** 아이콘 + 글자 타일을 한 줄에 4개씩. */
+@Composable
+private fun MenuGrid(actions: List<MenuAction>) {
+    val tint = MaterialTheme.colorScheme.primary
+    for (row in actions.chunked(4)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (a in row) {
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(enabled = a.enabled, onClick = a.onClick)
+                        .padding(vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    MenuIconBubble(a.icon, tint, a.enabled)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        a.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (a.enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f),
+                        maxLines = 2,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    )
+                }
+            }
+            repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+        }
+    }
+}
+
+/** 파일 정보 칸 (작은 제목 + 값). */
+@Composable
+private fun InfoCell(label: String, value: String, modifier: Modifier) {
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, maxLines = 1)
+    }
 }

@@ -367,7 +367,7 @@ class MainActivity : FragmentActivity() { // 지문 창(BiometricPrompt) 때문�
                         LaunchedEffect(censorStatus == null) {
                             if (censorStatus != null) ThumbWorkService.start(applicationContext)
                         }
-                        com.kakario.comicviewer.ui.CensorStatusLine(censorStatus, onStop = { censorScanner.stopAll() })
+                        com.kakario.comicviewer.ui.CensorStatusLine(censorStatus, onStop = { censorScanner.stopAll() }, onSkip = { censorScanner.skipCurrent() })
                         // 썸네일 갱신 중일 때만 보이는 한 줄 (끝나면 사라짐). 누르면 상세 창
                         ThumbStatusBar(
                             status = thumbStatus,

@@ -181,11 +181,13 @@ class ThumbnailLoader private constructor(context: Context) {
         @Volatile var done: Int = 0
         /** 폴더 안 ZIP 수. 아직 모르면 null. */
         @Volatile var total: Int? = null
+        /** 지금 표지를 만드는 파일 이름 */
+        @Volatile var currentFile: String? = null
         fun same(o: ThumbOrigin, p: String) = origin == o && path == p
     }
 
     /** 화면에 보여줄 작업 하나: 폴더 이름, 처리한 수 / 전체 수. */
-    data class JobInfo(val id: Long, val label: String, val done: Int, val total: Int?, val auto: Boolean)
+    data class JobInfo(val id: Long, val label: String, val done: Int, val total: Int?, val auto: Boolean, val currentFile: String? = null)
 
     /** 화면 상단·상세 창에 보여줄 상태. null이면 아무 작업도 없음. */
     data class Status(val current: JobInfo, val waiting: List<JobInfo>, val phase: String = "썸네일 갱신 중")
@@ -290,7 +292,7 @@ class ThumbnailLoader private constructor(context: Context) {
         }
     }
 
-    private fun Job.info() = JobInfo(id, label, done, total, auto)
+    private fun Job.info() = JobInfo(id, label, done, total, auto, currentFile)
 
     private fun publishLocked() {
         val r = running
@@ -353,6 +355,8 @@ class ThumbnailLoader private constructor(context: Context) {
         for (e in needed) {
             paused.first { !it } // 만화 보는 중엔 잠깐 쉼
             misses.remove(keyFor(job.origin, e))
+            job.currentFile = e.name
+            synchronized(jobLock) { publishLocked() }
             load(job.origin, e)
             job.done++
             synchronized(jobLock) { publishLocked() }
