@@ -35,7 +35,7 @@ class CensorScanner private constructor(private val context: Context) {
     private val thumbs = ThumbnailLoader.get(context)
 
     // ───────── 결과 저장 (책 키 → 표시 비트)
-    private val file = File(context.filesDir, "censor-v1.tsv")
+    private val file = File(context.filesDir, "censor-v2.tsv").also { File(context.filesDir, "censor-v1.tsv").delete() } // v2: 지움 추가 → 다시 검사
     private val results = ConcurrentHashMap<String, Int>().apply {
         runCatching {
             file.takeIf { it.exists() }?.forEachLine { line ->
