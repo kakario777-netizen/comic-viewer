@@ -11,7 +11,7 @@ import kotlin.math.sqrt
  * 검은 띠: 테두리가 반듯한 새까만 막대(기울어져도 됨) — 주변은 그림인데 그 부분만 꽉 채워 칠해진 것.
  */
 object CensorDetector {
-    data class PageResult(val mosaicWindows: Int, val bars: Int)
+    data class PageResult(val mosaicWindows: Int, val bars: Int, val whiteBars: Int)
 
     fun analyze(bmp: Bitmap): PageResult {
         val w = bmp.width
@@ -23,7 +23,7 @@ object CensorDetector {
             val c = px[i]
             g[i] = (((c shr 16) and 0xFF) * 299 + ((c shr 8) and 0xFF) * 587 + (c and 0xFF) * 114) / 1000
         }
-        return PageResult(mosaic(g, w, h), bars(g, w, h))
+        return PageResult(mosaic(g, w, h), bars(g, w, h, white = false), bars(g, w, h, white = true))
     }
 
     // ───────────────────────── 모자이크
@@ -103,15 +103,15 @@ object CensorDetector {
 
     // ───────────────────────── 검은 띠
 
-    /** 검은 띠로 보이는 덩어리 수. 계산을 줄이려고 긴 변 800px 정도로 줄여서 본다. */
-    private fun bars(g0: IntArray, w0: Int, h0: Int): Int {
+    /** 검은(또는 하얀) 띠로 보이는 덩어리 수. 계산을 줄이려고 긴 변 800px 정도로 줄여서 본다. */
+    private fun bars(g0: IntArray, w0: Int, h0: Int, white: Boolean): Int {
         val s = maxOf(1, (maxOf(w0, h0) + 799) / 800)
         val w = w0 / s
         val h = h0 / s
         if (w < 50 || h < 50) return 0
         val g = IntArray(w * h)
         for (y in 0 until h) for (x in 0 until w) g[y * w + x] = g0[(y * s) * w0 + x * s]
-        val black = BooleanArray(w * h) { g[it] < 40 }
+        val black = BooleanArray(w * h) { if (white) g[it] > 238 else g[it] < 40 } // 띠 색 칸
         val seen = BooleanArray(w * h)
         val total = w * h
         val minArea = (total * 0.0003).toInt().coerceAtLeast(40)
@@ -145,14 +145,14 @@ object CensorDetector {
                 if (y < h - 1) { val q = p + w; if (black[q] && !seen[q]) { seen[q] = true; stack[sp++] = q } }
             }
             if (tooBig || touchesEdge || n < minArea) continue
-            if (isBar(compX, compY, n, w, h, g, black, minX, maxX, minY, maxY)) bars++
+            if (isBar(compX, compY, n, w, h, g, black, minX, maxX, minY, maxY, white)) bars++
         }
         return bars
     }
 
     private fun isBar(
         xs: IntArray, ys: IntArray, n: Int, w: Int, h: Int, g: IntArray, black: BooleanArray,
-        minX: Int, maxX: Int, minY: Int, maxY: Int,
+        minX: Int, maxX: Int, minY: Int, maxY: Int, white: Boolean,
     ): Boolean {
         // 방향(기울기) 구하기: 좌표의 분산으로 긴 축 찾기
         var mx = 0.0; var my = 0.0
@@ -196,11 +196,12 @@ object CensorDetector {
             val p = y * w + x
             ring++
             if (black[p]) ringBlack++
-            if (g[p] < 200) ringInk++
+            if (g[p] < (if (white) 150 else 200)) ringInk++
         }
         if (ring == 0) return false
         if (ringBlack > ring * 0.35) return false
-        if (ringInk < ring * 0.12) return false
+        // 검은 띠: 주변에 그림이 조금은 있어야 / 하얀 띠: 주변이 그림(어두운 선·톤)으로 꽤 차 있어야 (말풍선·여백 제외)
+        if (ringInk < ring * (if (white) 0.35 else 0.12)) return false
         return true
     }
 }

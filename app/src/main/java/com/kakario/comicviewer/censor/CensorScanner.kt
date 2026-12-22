@@ -48,8 +48,36 @@ class CensorScanner private constructor(private val context: Context) {
     /** 결과가 바뀔 때마다 올라감 (책장 다시 그리기용) */
     val version: StateFlow<Int> = _version
 
-    /** null = 아직 검사 안 함. 비트: MOSAIC, BAR */
-    fun flags(origin: ThumbOrigin, entry: FileEntry): Int? = results[thumbs.keyFor(origin, entry)]
+    // ───────── 직접 넣은 표시 (가장 우선, 자동 검사는 건너뜀)
+    private val manualFile = File(context.filesDir, "censor-manual.tsv")
+    private val manual = ConcurrentHashMap<String, Int>().apply {
+        runCatching {
+            manualFile.takeIf { it.exists() }?.forEachLine { line ->
+                val i = line.lastIndexOf('\t')
+                if (i > 0) line.substring(i + 1).toIntOrNull()?.let { put(line.substring(0, i), it) }
+            }
+        }
+    }
+
+    private fun manualKey(origin: ThumbOrigin, entry: FileEntry) = "${origin.tag}|${entry.path}|${entry.size}"
+
+    fun isManual(origin: ThumbOrigin, entry: FileEntry) = manual.containsKey(manualKey(origin, entry))
+
+    /** 직접 표시하기. null이면 직접 표시를 지우고 자동 검사 결과로 되돌림. */
+    fun setManual(origin: ThumbOrigin, entry: FileEntry, flags: Int?) {
+        val k = manualKey(origin, entry)
+        if (flags == null) manual.remove(k) else manual[k] = flags
+        synchronized(this) {
+            runCatching { manualFile.writeText(manual.entries.joinToString("") { "${it.key}\t${it.value}\n" }) }
+        }
+        _version.value++
+    }
+
+    /** null = 아직 검사 안 함. 비트: MOSAIC, BAR, WHITE. 직접 넣은 표시가 있으면 그게 먼저. */
+    fun flags(origin: ThumbOrigin, entry: FileEntry): Int? =
+        manual[manualKey(origin, entry)] ?: results[thumbs.keyFor(origin, entry)]
+
+    fun autoFlags(origin: ThumbOrigin, entry: FileEntry): Int? = results[thumbs.keyFor(origin, entry)]
 
     private fun save(key: String, flags: Int) {
         results[key] = flags
@@ -110,10 +138,11 @@ class CensorScanner private constructor(private val context: Context) {
                     if (settings.censorScan == 0) { stopAll(); return }
                     _status.value = Status(job.label, i, job.zips.size, synchronized(this) { queue.size })
                     thumbs.paused.first { !it } // 만화 보는 중엔 쉼
-                    if (flags(job.origin, e) != null) continue
+                    if (flags(job.origin, e) != null) continue // 검사했거나 직접 넣은 책은 패스
                     val r = runCatching { scanBook(job.origin, e) }
                     r.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
-                    r.getOrNull()?.let { save(thumbs.keyFor(job.origin, e), it) }
+                    // 검사하는 사이에 직접 넣었으면 자동 결과는 버림
+                    if (!isManual(job.origin, e)) r.getOrNull()?.let { save(thumbs.keyFor(job.origin, e), it) }
                 }
             }
         } finally {
@@ -136,7 +165,10 @@ class CensorScanner private constructor(private val context: Context) {
             var strongMosaic = false
             var barPages = 0
             var multiBar = false
+            var whitePages = 0
+            var multiWhite = false
             for (p in pages) {
+                if (isManual(origin, entry)) break // 검사 중에 직접 넣으면 바로 멈춤
                 val bytes = runCatching { ZipCover.extract(src, p) }.getOrNull() ?: continue
                 val bmp = ImageCodec.decode(bytes, 1400) ?: continue
                 val r = try { CensorDetector.analyze(bmp) } finally { bmp.recycle() }
@@ -144,13 +176,17 @@ class CensorScanner private constructor(private val context: Context) {
                 if (r.mosaicWindows >= 3) strongMosaic = true
                 if (r.bars >= 1) barPages++
                 if (r.bars >= 2) multiBar = true
+                if (r.whiteBars >= 1) whitePages++
+                if (r.whiteBars >= 2) multiWhite = true
                 val mosaic = strongMosaic || mosaicPages >= 2
                 val bar = barPages >= 2 || multiBar
-                if (mosaic && bar) break // 둘 다 찾았으면 더 볼 필요 없음
+                val whiteBar = whitePages >= 2 || multiWhite
+                if (mosaic && bar && whiteBar) break // 다 찾았으면 더 볼 필요 없음
             }
             var f = 0
             if (strongMosaic || mosaicPages >= 2) f = f or MOSAIC
             if (barPages >= 2 || multiBar) f = f or BAR
+            if (whitePages >= 2 || multiWhite) f = f or WHITE
             f
         }
     }
@@ -179,6 +215,7 @@ class CensorScanner private constructor(private val context: Context) {
     companion object {
         const val MOSAIC = 1
         const val BAR = 2
+        const val WHITE = 4
 
         @Volatile private var instance: CensorScanner? = null
         fun get(context: Context): CensorScanner =

@@ -252,6 +252,7 @@ fun FolderBrowser(
     val transferState by transfer.state.collectAsState()
     var selected by remember(path) { mutableStateOf<Set<String>?>(null) } // null = 선택 모드 아님
     var renaming by remember { mutableStateOf<FileEntry?>(null) }
+    var censorEdit by remember { mutableStateOf<FileEntry?>(null) }
     // ── 개인모드: 숨긴 항목은 개인모드를 켰을 때만 보임
     val privateMode = remember { PrivateMode.get(context) }
     val privateOn by privateMode.unlocked.collectAsState()
@@ -467,6 +468,11 @@ fun FolderBrowser(
             },
         )
         FileTransfer.State.Idle -> Unit
+    }
+
+    // ── 모자이크·띠 직접 표시
+    censorEdit?.let { target ->
+        CensorEditDialog(origin, target, onClose = { censorEdit = null })
     }
 
     // ── 이름 바꾸기
@@ -701,6 +707,10 @@ fun FolderBrowser(
                         MenuItem("읽은 진행률 초기화", icon = AppIcons.Reset, enabled = started) {
                             menuFor = null
                             confirm = Confirm(target, ConfirmAction.RESET, 1)
+                        }
+                        MenuItem("모자이크·띠 표시 바꾸기", icon = AppIcons.Image) {
+                            menuFor = null
+                            censorEdit = target
                         }
                         HideMenuItem(target) { menuFor = null }
                         MenuItem("파일 삭제", icon = AppIcons.Delete, color = MaterialTheme.colorScheme.error) {
@@ -977,20 +987,21 @@ private fun CensorBadges(origin: ThumbOrigin, entry: FileEntry, modifier: Modifi
     Column(modifier, horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
         if (f and com.kakario.comicviewer.censor.CensorScanner.MOSAIC != 0) CensorChip("유모", Color(0xE6E65100))
         if (f and com.kakario.comicviewer.censor.CensorScanner.BAR != 0) CensorChip("검은띠", Color(0xE6000000))
+        if (f and com.kakario.comicviewer.censor.CensorScanner.WHITE != 0) CensorChip("하얀띠", Color(0xF2FFFFFF), Color.Black)
     }
 }
 
 @Composable
-private fun CensorChip(text: String, bg: Color) {
+private fun CensorChip(text: String, bg: Color, fg: Color = Color.White) {
     Text(
         text,
-        color = Color.White,
+        color = fg,
         style = MaterialTheme.typography.labelSmall,
         fontWeight = FontWeight.Bold,
         modifier = Modifier
             .clip(RoundedCornerShape(5.dp))
             .background(bg)
-            .border(1.dp, Color.White.copy(alpha = 0.7f), RoundedCornerShape(5.dp))
+            .border(1.dp, if (fg == Color.White) Color.White.copy(alpha = 0.7f) else Color.Black.copy(alpha = 0.5f), RoundedCornerShape(5.dp))
             .padding(horizontal = 5.dp, vertical = 1.dp),
     )
 }
@@ -1390,4 +1401,59 @@ private fun SeriesBand(s: SeriesStrip, modifier: Modifier) {
             )
         }
     }
+}
+
+
+/** 길게 누르기 → 모자이크·띠 표시 직접 고르기 (직접 넣은 게 가장 우선, 자동 검사는 건너뜀). */
+@Composable
+private fun CensorEditDialog(origin: ThumbOrigin, entry: FileEntry, onClose: () -> Unit) {
+    val ctx = LocalContext.current
+    val scanner = remember { com.kakario.comicviewer.censor.CensorScanner.get(ctx) }
+    val start = remember { scanner.flags(origin, entry) ?: 0 }
+    var f by remember { mutableIntStateOf(start) }
+    val auto = remember { scanner.autoFlags(origin, entry) }
+    val wasManual = remember { scanner.isManual(origin, entry) }
+    fun toggle(bit: Int) { f = f xor bit }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("모자이크·띠 표시") },
+        text = {
+            Column {
+                Text(entry.name, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(8.dp))
+                for ((bit, label) in listOf(
+                    com.kakario.comicviewer.censor.CensorScanner.MOSAIC to "유모 (모자이크)",
+                    com.kakario.comicviewer.censor.CensorScanner.BAR to "검은띠",
+                    com.kakario.comicviewer.censor.CensorScanner.WHITE to "하얀띠",
+                )) {
+                    Row(
+                        Modifier.fillMaxWidth().clickable { toggle(bit) }.padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        androidx.compose.material3.Checkbox(checked = f and bit != 0, onCheckedChange = { toggle(bit) })
+                        Text(label)
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    when {
+                        wasManual -> "직접 넣은 표시예요. 자동 검사는 이 책을 건너뛰어요."
+                        auto != null -> "지금은 자동 검사 결과예요. 저장하면 직접 넣은 표시가 우선이 돼요."
+                        else -> "아직 검사 전이에요. 저장하면 자동 검사는 이 책을 건너뛰어요."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { scanner.setManual(origin, entry, f); onClose() }) { Text("저장") }
+        },
+        dismissButton = {
+            Row {
+                if (wasManual) TextButton(onClick = { scanner.setManual(origin, entry, null); onClose() }) { Text("자동으로 되돌리기") }
+                TextButton(onClick = onClose) { Text("취소") }
+            }
+        },
+    )
 }
