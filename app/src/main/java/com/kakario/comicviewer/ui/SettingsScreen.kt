@@ -254,6 +254,36 @@ fun SettingsScreen(
 
             Divider()
 
+            // ── 모자이크·검은띠 검사
+            SectionTitle("모자이크·검은띠 표시")
+            val settingsStoreC = remember { com.kakario.comicviewer.data.SettingsStore(context) }
+            var censorMode by remember { mutableIntStateOf(settingsStoreC.censorScan) }
+            val scanner = remember { com.kakario.comicviewer.censor.CensorScanner.get(context) }
+            fun setCensor(m: Int) {
+                censorMode = m
+                settingsStoreC.censorScan = m
+                if (m == 0) scanner.stopAll()
+            }
+            RadioRow("꼼꼼히 (모든 쪽 검사, 느림)", selected = censorMode == 2) { setCensor(2) }
+            RadioRow("빠르게 (30쪽만 골라 검사)", selected = censorMode == 1) { setCensor(1) }
+            RadioRow("검사 안 함", selected = censorMode == 0) { setCensor(0) }
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "썸네일 갱신이 끝난 폴더부터 한 권씩 검사해서 표지 오른쪽 위에 (유모)·(검은띠)를 붙여요. 검은 띠는 그림과 헷갈려 틀릴 수 있어요.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedButton(onClick = { scanner.clearAll() }) { Text("결과 지우기") }
+            }
+
+            Divider()
+
             // ── 깨진 자료 (압축 오류 검사에서 숨김 폴더로 옮겨 둔 파일)
             SectionTitle("깨진 자료")
             val brokenCount by com.kakario.comicviewer.data.BrokenStore.get(context).items.collectAsState()

@@ -254,3 +254,39 @@ fun SyncStatusLine(st: com.kakario.comicviewer.sync.SyncManager.MigrateStatus?) 
         }
     }
 }
+
+
+/** "모자이크 검사 중 '폴더' (12/300)" — 검사하는 동안만. */
+@Composable
+fun CensorStatusLine(st: com.kakario.comicviewer.censor.CensorScanner.Status?, onStop: () -> Unit) {
+    AnimatedVisibility(
+        visible = st != null,
+        enter = expandVertically() + fadeIn(),
+        exit = shrinkVertically() + fadeOut(),
+    ) {
+        val s = st ?: return@AnimatedVisibility
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .padding(start = 16.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(12.dp),
+                strokeWidth = 2.dp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.width(10.dp))
+            Text(
+                "모자이크 검사 중 '${s.label}' (${s.done}/${s.total})" + if (s.waiting > 0) " · 대기 ${s.waiting}" else "",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            androidx.compose.material3.TextButton(onClick = onStop) { Text("중지") }
+        }
+    }
+}

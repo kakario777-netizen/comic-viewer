@@ -83,6 +83,7 @@ import kotlinx.coroutines.launch
 import com.kakario.comicviewer.transfer.FileTransfer
 import com.kakario.comicviewer.privacy.PrivateMode
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
@@ -908,6 +909,7 @@ private fun ShelfTile(
                     Modifier.align(Alignment.BottomCenter).padding(bottom = if (series != null) SERIES_H else 0.dp),
                 )
                 NewDot(origin, entry, Modifier.align(Alignment.TopEnd))
+                CensorBadges(origin, entry, Modifier.align(Alignment.TopEnd).padding(top = 22.dp, end = 4.dp))
             }
             if (selected != null) {
                 Box(
@@ -962,6 +964,35 @@ private fun ShelfTile(
             modifier = Modifier.padding(horizontal = 2.dp),
         )
     }
+}
+
+/** 모자이크·검은띠 검사 결과: 표지 오른쪽 위에 (유모) / (검은띠). */
+@Composable
+private fun CensorBadges(origin: ThumbOrigin, entry: FileEntry, modifier: Modifier) {
+    val ctx = LocalContext.current
+    val scanner = remember { com.kakario.comicviewer.censor.CensorScanner.get(ctx) }
+    val version by scanner.version.collectAsState()
+    val f = remember(version, entry.path, entry.size, entry.modified) { scanner.flags(origin, entry) } ?: return
+    if (f == 0) return
+    Column(modifier, horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        if (f and com.kakario.comicviewer.censor.CensorScanner.MOSAIC != 0) CensorChip("유모", Color(0xE6E65100))
+        if (f and com.kakario.comicviewer.censor.CensorScanner.BAR != 0) CensorChip("검은띠", Color(0xE6000000))
+    }
+}
+
+@Composable
+private fun CensorChip(text: String, bg: Color) {
+    Text(
+        text,
+        color = Color.White,
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier
+            .clip(RoundedCornerShape(5.dp))
+            .background(bg)
+            .border(1.dp, Color.White.copy(alpha = 0.7f), RoundedCornerShape(5.dp))
+            .padding(horizontal = 5.dp, vertical = 1.dp),
+    )
 }
 
 /** 새 만화 표시: 올라온 지 한 달이 안 됐고 아직 안 본 책이면 표지 오른쪽 위에 빨간 점. */

@@ -169,6 +169,8 @@ class MainActivity : FragmentActivity() { // 지문 창(BiometricPrompt) 때문�
                 thumbnails.setPhase("압축 오류 확인 중")
                 ArchiveDoctor.get(applicationContext).check(origin, path, label, failed, manual = false)
             }
+            // 마지막으로 모자이크·검은띠 검사 차례에 올림 (따로 천천히 한 권씩)
+            com.kakario.comicviewer.censor.CensorScanner.get(applicationContext).enqueue(origin, path, label, zips)
         }
 
         setContent {
@@ -360,6 +362,12 @@ class MainActivity : FragmentActivity() { // 지문 창(BiometricPrompt) 때문�
                         // 서버 동기화(처음 한 번 올리기) 중일 때만 보이는 한 줄
                         val migrate by sync.migrate.collectAsState()
                         SyncStatusLine(migrate)
+                        val censorScanner = remember { com.kakario.comicviewer.censor.CensorScanner.get(applicationContext) }
+                        val censorStatus by censorScanner.status.collectAsState()
+                        LaunchedEffect(censorStatus == null) {
+                            if (censorStatus != null) ThumbWorkService.start(applicationContext)
+                        }
+                        com.kakario.comicviewer.ui.CensorStatusLine(censorStatus, onStop = { censorScanner.stopAll() })
                         // 썸네일 갱신 중일 때만 보이는 한 줄 (끝나면 사라짐). 누르면 상세 창
                         ThumbStatusBar(
                             status = thumbStatus,

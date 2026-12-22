@@ -92,6 +92,13 @@ class SettingsStore(context: Context) {
         }
 
     /** 화면 가운데 두 번 탭으로 확대 (기본 꺼짐 — 켜면 가운데 탭 메뉴가 약간 늦게 뜸). */
+    /** 모자이크·검은띠 검사: 0 = 끄기, 1 = 빠르게(30쪽만), 2 = 꼼꼼히(전체 쪽) */
+    var censorScan: Int
+        get() = prefs.getInt("censor_scan", 2)
+        set(value) {
+            prefs.edit().putInt("censor_scan", value).apply()
+        }
+
     var doubleTapZoom: Boolean
         get() = prefs.getBoolean("double_tap_zoom", false)
         set(value) {

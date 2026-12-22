@@ -39,8 +39,10 @@ class ThumbWorkService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val loader = ThumbnailLoader.get(applicationContext)
+        val censor = com.kakario.comicviewer.censor.CensorScanner.get(applicationContext)
         if (intent?.action == ACTION_STOP) {
             loader.stopAll()
+            censor.stopAll()
         }
         if (!started) {
             started = true
@@ -54,8 +56,10 @@ class ThumbWorkService : Service() {
             acquireLocks()
             scope.launch {
                 val nm = getSystemService(NotificationManager::class.java)
-                loader.status.collect { st ->
-                    if (st == null) {
+                kotlinx.coroutines.flow.combine(loader.status, censor.status) { a, b -> a to b }.collect { (st, cs) ->
+                    if (st == null && cs != null) {
+                        nm.notify(NOTIFICATION_ID, buildCensorNotification(cs))
+                    } else if (st == null) {
                         // 할 일이 끝났으면 알림 내리고 종료
                         ServiceCompat.stopForeground(this@ThumbWorkService, ServiceCompat.STOP_FOREGROUND_REMOVE)
                         stopSelf()
@@ -105,6 +109,24 @@ class ThumbWorkService : Service() {
                 }
             )
         }
+    }
+
+    private fun buildCensorNotification(cs: com.kakario.comicviewer.censor.CensorScanner.Status): Notification {
+        val stop = PendingIntent.getService(
+            this, 1,
+            Intent(this, ThumbWorkService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_thumbs)
+            .setContentTitle("'${cs.label}' 모자이크 검사 중")
+            .setContentText("${cs.done}/${cs.total}" + if (cs.waiting > 0) " · 대기 ${cs.waiting}개" else "")
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setProgress(cs.total, cs.done, false)
+            .addAction(0, "모두 중지", stop)
+            .build()
     }
 
     private fun buildNotification(st: ThumbnailLoader.Status?): Notification {
