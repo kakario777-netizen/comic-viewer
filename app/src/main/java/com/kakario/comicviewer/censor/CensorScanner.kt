@@ -37,8 +37,8 @@ class CensorScanner private constructor(private val context: Context) {
     private val thumbs = ThumbnailLoader.get(context)
 
     // ───────── 결과 저장 (책 키 → 표시 비트)
-    private val file = File(context.filesDir, "censor-v5.tsv").also { // v5: 2단계 검사 + 쪽별 점수까지 저장
-        for (v in 1..4) File(context.filesDir, "censor-v$v.tsv").delete()
+    private val file = File(context.filesDir, "censor-v6.tsv").also { // v6: 가는 하얀 띠 위주로 다시 학습한 모델
+        for (v in 1..5) File(context.filesDir, "censor-v$v.tsv").delete()
     }
 
     /** 쪽별 점수(기준을 바꿔도 다시 검사하지 않게)와 그걸로 정한 표시. early = 중간에 끝낸 검사 */
@@ -61,7 +61,7 @@ class CensorScanner private constructor(private val context: Context) {
     private val results = loadMap(file)
 
     // ───────── 직접 고친 책의 점수 → 기준 맞추기
-    private val learnFile = File(context.filesDir, "censor-learn.tsv")
+    private val learnFile = File(context.filesDir, "censor-learn-v6.tsv").also { File(context.filesDir, "censor-learn.tsv").delete() }
     private val learned = loadMap(learnFile)
     @Volatile private var offset = FloatArray(3)
 
@@ -95,7 +95,7 @@ class CensorScanner private constructor(private val context: Context) {
 
     /** 정확도 확인용 기록: 책 이름·주소 없이 직접 넣은 표시와 점수만. */
     fun report(): String = buildString {
-        append("comic-viewer censor report v5\toffset ${offset.joinToString(",")}\n")
+        append("comic-viewer censor report v6\toffset ${offset.joinToString(",")}\n")
         for ((k, v) in learned) manual[k]?.let {
             append("$it\t${CensorJudge.decide(CensorJudge.decode(v.text), offset).flags}\t${v.line}\n")
         }

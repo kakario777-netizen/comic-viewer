@@ -15,8 +15,8 @@ object CensorDetector {
     private const val FIND = 1280
     private const val ZOOM = 1920
     private const val CROP = 96
-    /** 종류마다 확대해 볼 자리 수 */
-    private val TOP = intArrayOf(14, 14, 6)
+    /** 종류마다 확대해 볼 자리 수 (가는 하얀 띠가 훑기에서 제일 잘 빠져서 넉넉히) */
+    private val TOP = intArrayOf(18, 30, 6)
 
     fun analyze(bmp: Bitmap): FloatArray {
         val w = bmp.width
