@@ -73,7 +73,7 @@ object CensorJudge {
     /** 직접 넣은 표시와 그 책의 점수. */
     class Lesson(val truth: Int, val pages: List<Page>)
 
-    private val STEPS = floatArrayOf(-1f, -0.5f, 0f, 0.5f, 1f, 1.5f, 2f, 3f)
+    private val STEPS = floatArrayOf(0f, 0.5f, 1f, 1.5f, 2f, 3f, 4f)
     const val MIN_LESSONS = 6
 
     /** 직접 고친 책들이 가장 많이 맞는 기준 이동값. 책이 적으면 그대로. */
