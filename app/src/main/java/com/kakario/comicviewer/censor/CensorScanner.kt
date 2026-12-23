@@ -37,7 +37,7 @@ class CensorScanner private constructor(private val context: Context) {
     private val thumbs = ThumbnailLoader.get(context)
 
     // ───────── 결과 저장 (책 키 → 표시 비트)
-    private val file = File(context.filesDir, "censor-v5.tsv").also { // v5: 쪽별 점수까지 저장
+    private val file = File(context.filesDir, "censor-v5.tsv").also { // v5: 2단계 검사 + 쪽별 점수까지 저장
         for (v in 1..4) File(context.filesDir, "censor-v$v.tsv").delete()
     }
 
@@ -299,13 +299,13 @@ class CensorScanner private constructor(private val context: Context) {
 
         @Synchronized fun fail() { done++; failed++ }
 
-        @Synchronized fun put(page: Int, r: CensorDetector.PageResult?) {
+        @Synchronized fun put(page: Int, r: FloatArray?) {
             done++
             if (r == null) return
             val s = CensorJudge.score(r)
             scores.add(CensorJudge.Page(page, s))
             // 의심되는 쪽이 나오면 바로 앞뒤 쪽도 본다 (같은 장면이 이어지니까)
-            if (fast && (0..2).any { s[it] >= offset[it] }) {
+            if (fast && (0..2).any { s[it] - offset[it] >= 1.5f }) {
                 for (n in intArrayOf(page + 1, page - 1)) {
                     if (extra < 16 && n in 0 until total && seen.add(n)) { todo.addFirst(n); plan++; extra++ }
                 }

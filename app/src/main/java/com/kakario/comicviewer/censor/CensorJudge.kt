@@ -3,8 +3,8 @@ package com.kakario.comicviewer.censor
 /**
  * 쪽별 점수를 모아 책 한 권의 표시를 정한다. (안드로이드에 안 기대는 순수 계산)
  *
- * 한 책은 보통 한 가지로만 가려져 있으므로 가장 뚜렷한 하나를 고르고,
- * 둘째 종류는 비슷하게 많이 나올 때만 같이 붙인다.
+ * 가는 띠는 한 쪽만 봐서는 확실하지 않으므로, 쪽마다 있다/없다로 자르지 않고
+ * "이 쪽이 가려진 책의 쪽일 가능성"을 책 전체로 더해서 가장 그럴듯한 하나를 고른다.
  */
 object CensorJudge {
     const val MOSAIC = 1
@@ -14,40 +14,58 @@ object CensorJudge {
     const val UNSURE = 16
     private val BIT = intArrayOf(BAR, WHITE, MOSAIC)
 
-    /** 한 쪽의 점수. s = [검은띠, 하얀띠, 모자이크], 0이면 딱 기준선 (로짓 차이) */
+    /** 한 쪽의 점수. s = [검은띠, 하얀띠, 모자이크], 0보다 크면 가림 없는 쪽보다 그럴듯함 (로그 비율) */
     class Page(val page: Int, val s: FloatArray)
 
     class Verdict(val flags: Int, val pages: List<Int>)
 
-    /** 이 책을 더 볼 필요가 없을 만큼 한 종류로 기울었는지. */
-    fun settled(pages: List<Page>, off: FloatArray): Boolean {
-        val n = count(pages, off).map { it.size }.sortedDescending()
-        return n[0] >= 6 && n[0] >= n[1] * 3
+    /** 이 책에 가려진 쪽이 이만큼 섞여 있다고 볼 때의 비율들 (가장 잘 맞는 걸 씀) */
+    private val SHARE = doubleArrayOf(0.15, 0.4, 0.7)
+    private val SHARE_LONG = doubleArrayOf(0.05, 0.15, 0.4, 0.7)
+    /** 이만큼 쌓이면 딱지를 붙인다 / 이만큼이면 '?' */
+    private const val SURE = 3.0
+    private const val MAYBE = 1.2
+
+    /** 한 자리가 두 종류로 잡히는 일이 많아 쪽마다 가장 뚜렷한 하나만 살린다. */
+    private fun best(p: Page, off: FloatArray): Int {
+        var k = 0
+        for (i in 1..2) if (p.s[i] - off[i] > p.s[k] - off[k]) k = i
+        return k
     }
 
-    private fun count(pages: List<Page>, off: FloatArray): Array<ArrayList<Pair<Int, Float>>> {
-        val hits = Array(3) { ArrayList<Pair<Int, Float>>() }
+    private fun evidence(pages: List<Page>, off: FloatArray): DoubleArray {
+        val share = if (pages.size > 80) SHARE_LONG else SHARE
+        val sum = Array(3) { DoubleArray(share.size) }
         for (p in pages) {
-            // 하얀 띠 사이의 검은 틈처럼 한 자리가 두 종류로 잡히므로, 쪽마다 가장 뚜렷한 하나만 센다
-            var k = 0
-            for (i in 1..2) if (p.s[i] - off[i] > p.s[k] - off[k]) k = i
-            val v = p.s[k] - off[k]
-            if (v >= 0f) hits[k].add(p.page to v)
+            val b = best(p, off)
+            for (k in 0..2) {
+                var v = p.s[k] - off[k]
+                if (k != b) v = minOf(v, 0f)
+                val e = Math.exp(v.coerceIn(-4f, 5f).toDouble())
+                for (i in share.indices) sum[k][i] += Math.log(1 - share[i] + share[i] * e)
+            }
         }
-        return hits
+        return DoubleArray(3) { k -> sum[k].max() }
+    }
+
+    /** 이 책을 더 볼 필요가 없을 만큼 한 종류로 기울었는지. */
+    fun settled(pages: List<Page>, off: FloatArray): Boolean {
+        if (pages.size < 12) return false
+        val e = evidence(pages, off).sortedDescending()
+        return e[0] >= 10 && e[0] >= e[1] + 8
     }
 
     fun decide(pages: List<Page>, off: FloatArray): Verdict {
-        val hits = count(pages, off)
-        // 쪽 수 + 얼마나 뚜렷한지 조금
-        val power = FloatArray(3) { k -> hits[k].fold(0f) { a, h -> a + 1f + minOf(h.second, 2f) * 0.5f } }
-        val top = power.indices.maxByOrNull { power[it] } ?: 0
-        val seen = hits.flatMap { h -> h.map { it.first } }.distinct().sorted()
-        if (hits[top].size < 2) return Verdict(if (seen.isEmpty()) 0 else UNSURE, seen.take(8).map { it + 1 })
-        var f = BIT[top]
-        for (k in 0..2) if (k != top && hits[k].size >= 4 && power[k] >= power[top] * 0.6f) f = f or BIT[k]
-        val why = (0..2).filter { f and BIT[it] != 0 }.flatMap { k -> hits[k].map { it.first } }
-        return Verdict(f, why.distinct().sorted().take(8).map { it + 1 })
+        val e = evidence(pages, off)
+        val hits = Array(3) { ArrayList<Page>() }
+        for (p in pages) { val k = best(p, off); if (p.s[k] - off[k] > 0.5f) hits[k].add(p) }
+        fun why(ks: List<Int>) = ks.flatMap { k -> hits[k].sortedByDescending { it.s[k] - off[k] }.take(8) }
+            .map { it.page + 1 }.distinct().sorted().take(10)
+        val top = (0..2).maxByOrNull { e[it] } ?: 0
+        if (e[top] < SURE) return Verdict(if (e[top] >= MAYBE) UNSURE else 0, why(listOf(0, 1, 2)))
+        // 한 책은 보통 한 가지로만 가려져 있다. 둘째는 혼자서도 뚜렷하고 쪽수도 비슷할 때만
+        val kinds = (0..2).filter { it == top || (e[it] >= SURE * 2 && hits[it].size >= 4 && hits[it].size * 2 >= hits[top].size) }
+        return Verdict(kinds.fold(0) { f, k -> f or BIT[k] }, why(kinds))
     }
 
     // ───────── 직접 고친 책으로 기준 맞추기
@@ -87,10 +105,7 @@ object CensorJudge {
 
     // ───────── 저장 모양: "쪽:검은,하얀,모자이크;…" (점수는 10배 정수)
 
-    /** 기준에서 이만큼 아래까지만 남긴다 (기준을 옮겨도 다시 검사하지 않아도 되게). */
-    const val KEEP = -1.5f
-
-    fun encode(pages: List<Page>): String = pages.filter { p -> p.s.any { it >= KEEP } }.sortedBy { it.page }
+    fun encode(pages: List<Page>): String = pages.sortedBy { it.page }
         .joinToString(";") { p -> "${p.page}:" + p.s.joinToString(",") { Math.round(it.coerceIn(-9f, 9f) * 10).toString() } }
 
     fun decode(t: String): List<Page> = t.split(';').mapNotNull { x ->
@@ -103,19 +118,28 @@ object CensorJudge {
 
     // ───────── 쪽 점수
 
-    /** 한 쪽에 있다고 볼 점수 [검은띠, 하얀띠, 모자이크]. 실제 만화 쪽과 거기 띠를 얹은 쪽으로 맞춘 값 */
-    private val HIT = floatArrayOf(0.955f, 0.90f, 0.88f)
-
-    fun score(r: CensorDetector.PageResult): FloatArray = floatArrayOf(
-        over(r.black, HIT[0]),
-        over(r.white, HIT[1]),
-        // 바둑판 계산은 망점 무늬에도 걸리므로 단독으로는 인정하지 않고 학습 모델 점수에 보탬만 준다
-        over(r.mosaic, HIT[2]) + (if (r.mosaicWindows >= 8) 2f else if (r.mosaicWindows >= 3) 1f else 0f),
+    /**
+     * 검사기가 낸 6개 값(확대 확인 3 + 훑기 3)을 "가려진 쪽 : 아닌 쪽" 로그 비율 3개로 바꾸는 표.
+     * 학습에 안 쓴 실제 만화 쪽 3천여 장(그대로 / 띠·모자이크를 얹은 것)으로 맞춘 값.
+     */
+    private val MIX = arrayOf(
+        floatArrayOf(-0.7476f, 0.4894f, -0.0709f, -0.0220f, 0.2334f, 0.0358f, 0.1227f, 0.5506f, -0.1792f, -0.0162f, 0.1307f, 0.1098f, -0.2073f, 0.1076f, -0.3092f, 0.2708f),
+        floatArrayOf(-0.5837f, -0.1122f, 0.4263f, 0.0266f, -0.2201f, 0.2511f, 0.0464f, 0.7682f, -0.2852f, 0.1136f, 0.2216f, 0.3807f, -0.1147f, -0.0817f, 0.0225f, 0.0581f),
+        floatArrayOf(0.1676f, 0.3023f, 0.0356f, 0.6259f, -0.7100f, -0.4938f, 0.9485f, 0.2160f, -0.4078f, 0.1633f, 0.0004f, -0.2098f, 0.3212f, 0.3984f, -0.2785f, 0.5594f),
     )
 
-    private fun over(p: Float, t: Float) = logit(p) - logit(t)
-    private fun logit(x: Float): Float {
-        val v = x.coerceIn(1e-4f, 0.9999f).toDouble()
-        return Math.log(v / (1 - v)).toFloat()
+    fun score(raw: FloatArray): FloatArray {
+        val a = FloatArray(3) { raw[it].coerceIn(-6f, 8f) }
+        val b = FloatArray(3) { raw[it + 3].coerceIn(-5f, 5f) }
+        val x = FloatArray(16)
+        x[0] = 1f
+        for (i in 0..2) {
+            x[1 + i] = a[i]
+            x[4 + i] = maxOf(a[i], 0f)
+            x[7 + i] = maxOf(a[i] - 2.5f, 0f)
+            x[10 + i] = b[i]
+            x[13 + i] = maxOf(b[i] - 1f, 0f)
+        }
+        return FloatArray(3) { k -> var t = 0f; for (i in x.indices) t += x[i] * MIX[k][i]; t }
     }
 }

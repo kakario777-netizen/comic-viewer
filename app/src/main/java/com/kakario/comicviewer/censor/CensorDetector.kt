@@ -6,15 +6,19 @@ import kotlin.math.abs
 /**
  * 만화 한 쪽에서 모자이크·검은 띠·하얀 띠를 찾는다. (외부 서비스 없이 폰에서 계산만)
  *
- *  - 띠·모자이크: 앱에 들어 있는 작은 학습 모델([CensorNet])이 쪽 전체를 보고 찾는다.
- *    "반듯한 네모면 띠" 같은 기준만으로는 칸 틈·줄무늬·머리카락과 구분이 안 됐다.
- *  - 모자이크는 칸이 바둑판처럼 일정한지 재는 계산([mosaic])도 같이 쓴다 (원본 크기에서 정확함).
+ * 가는 띠는 선이 빽빽한 자리에 붙어 있어서 줄인 그림만 봐서는 구분이 안 된다.
+ *  1단계: 쪽 전체를 훑어 의심되는 자리를 넉넉히 고르고
+ *  2단계: 그 자리만 확대해 더 꼼꼼한 모델로 무엇인지 가린다.
  */
 object CensorDetector {
-    /** black·white·mosaic: 있을 가능성 0~1 / mosaicWindows: 바둑판 무늬로 확인된 구역 수 */
-    data class PageResult(val mosaicWindows: Int, val black: Float, val white: Float, val mosaic: Float)
+    /** 1단계가 보는 긴 변 크기 / 2단계가 조각을 떼는 긴 변 크기 */
+    private const val FIND = 1280
+    private const val ZOOM = 1920
+    private const val CROP = 96
+    /** 종류마다 확대해 볼 자리 수 */
+    private val TOP = intArrayOf(14, 14, 6)
 
-    fun analyze(bmp: Bitmap): PageResult {
+    fun analyze(bmp: Bitmap): FloatArray {
         val w = bmp.width
         val h = bmp.height
         val g = IntArray(w * h)
@@ -26,34 +30,55 @@ object CensorDetector {
         return analyzeGray(g, w, h)
     }
 
-    internal fun analyzeGray(g: IntArray, w: Int, h: Int): PageResult {
-        val s = CensorNet.LONG.toDouble() / maxOf(w, h)
-        val nw = Math.round(w * s).toInt()
-        val nh = Math.round(h * s).toInt()
-        // 띠지처럼 아주 길거나 작은 그림은 건너뜀
-        val p = if (nw < 160 || nh < 160) FloatArray(3) else {
-            val o = CensorNet.run(resize(g, w, h, nw, nh), nw, nh)
-            FloatArray(3) { peak(o.p[it], o.w, o.h) }
-        }
-        return PageResult(mosaic(g, w, h), p[0], p[1], p[2])
-    }
-
-    /** 가장 높은 칸의 값. 단, 한 칸만 튀는 건 믿지 않게 이웃 칸도 같이 높아야 한다. */
-    private fun peak(p: FloatArray, w: Int, h: Int): Float {
-        var best = 0f
-        for (y in 0 until h) for (x in 0 until w) {
-            val v = p[y * w + x]
-            if (v <= best) continue
-            var n = 0f
-            for (dy in -1..1) for (dx in -1..1) {
-                if (dx == 0 && dy == 0) continue
-                val xx = x + dx
-                val yy = y + dy
-                if (xx in 0 until w && yy in 0 until h) n = maxOf(n, p[yy * w + xx])
+    /** [검은띠, 하얀띠, 모자이크]: 확대해 본 자리 중 가장 높은 (그 종류 − 그냥 그림) 점수 3개, 훑을 때 가장 높은 점수 3개 */
+    internal fun analyzeGray(g: IntArray, w: Int, h: Int): FloatArray {
+        val best = FloatArray(6) { -9f }
+        val long = maxOf(w, h)
+        fun fit(v: Int, to: Int) = Math.round(v.toDouble() * to / long).toInt()
+        val fw = fit(w, FIND)
+        val fh = fit(h, FIND)
+        if (fw < 160 || fh < 160) return best // 띠지처럼 아주 길거나 작은 그림은 건너뜀
+        val o = CensorNet.finder.run(resize(g, w, h, fw, fh), fw, fh)
+        for (k in 0..2) best[3 + k] = o.p[k].max()
+        val zw = fit(w, ZOOM)
+        val zh = fit(h, ZOOM)
+        val zoom = resize(g, w, h, zw, zh)
+        val scale = 8.0 * ZOOM / FIND
+        for (c in spots(o)) {
+            val x0 = Math.round((c % o.w + 0.5) * scale).toInt() - CROP / 2
+            val y0 = Math.round((c / o.w + 0.5) * scale).toInt() - CROP / 2
+            val crop = FloatArray(CROP * CROP) { i ->
+                val x = x0 + i % CROP
+                val y = y0 + i / CROP
+                if (x in 0 until zw && y in 0 until zh) zoom[y * zw + x] else 1f
             }
-            best = maxOf(best, minOf(v, n))
+            val r = CensorNet.checker.run(crop, CROP, CROP)
+            val m = FloatArray(4) { k -> r.p[k].sum() / r.p[k].size }
+            for (k in 0..2) best[k] = maxOf(best[k], m[k + 1] - m[0])
         }
         return best
+    }
+
+    /** 의심 점수가 주변(2칸)에서 가장 높은 자리들 (칸 번호). */
+    private fun spots(o: CensorNet.Out): List<Int> {
+        val out = ArrayList<Int>()
+        for (k in 0..2) {
+            val p = o.p[k]
+            val tops = ArrayList<Int>()
+            for (y in 0 until o.h) for (x in 0 until o.w) {
+                val v = p[y * o.w + x]
+                var top = true
+                near@ for (yy in maxOf(0, y - 2)..minOf(o.h - 1, y + 2)) for (xx in maxOf(0, x - 2)..minOf(o.w - 1, x + 2)) {
+                    if (p[yy * o.w + xx] > v) { top = false; break@near }
+                }
+                if (top) tops.add(y * o.w + x)
+            }
+            tops.sortByDescending { p[it] }
+            for (c in tops.take(TOP[k])) {
+                if (out.none { maxOf(abs(it % o.w - c % o.w), abs(it / o.w - c / o.w)) <= 2 }) out.add(c)
+            }
+        }
+        return out
     }
 
     /** 크기 맞추기: 줄일 땐 겹치는 만큼 평균, 키울 땐 사이값. 결과는 -1~1. */
@@ -105,118 +130,5 @@ object CensorDetector {
             }
         }
         return from to ws
-    }
-
-    // ───────────────────────── 모자이크
-
-    // (창 크기, 이동 간격, 찾을 칸 크기). 칸이 창 안에 3줄 이상 들어가야 함
-    private val TIERS = arrayOf(
-        Triple(32, 8, 4..10),
-        Triple(64, 16, 11..21),
-        Triple(128, 32, 22..42),
-        Triple(192, 48, 43..64),
-    )
-
-    /**
-     * 모자이크로 보이는 창(구역) 수.
-     * 원본 크기 그대로 본다 — 줄여서 보면 칸 경계가 뭉개져서 놓치기 쉬움.
-     */
-    internal fun mosaic(g: IntArray, w: Int, h: Int): Int {
-        var found = 0
-        for ((ws, step, sizes) in TIERS) if (ws <= w && ws <= h) found += mosaicTier(g, w, h, ws, step, sizes)
-        return found
-    }
-
-    /**
-     * 창을 옮길 때마다 처음부터 다시 더하지 않고, 새로 들어온 줄만 더하고 나간 줄만 뺀다.
-     *  colSum[x]  = 지금 창 높이만큼의 가로 방향 색 차이 합
-     *  rowPref[y] = 그 줄의 세로 방향 색 차이를 왼쪽부터 쌓은 합 (줄은 ws개를 돌려 씀)
-     */
-    private fun mosaicTier(g: IntArray, w: Int, h: Int, ws: Int, step: Int, sizes: IntRange): Int {
-        val colSum = IntArray(w)
-        val rowPref = Array(ws) { IntArray(w + 1) }
-        val col = IntArray(ws)
-        val row = IntArray(ws)
-        val sum = IntArray(sizes.last)
-        val strong = IntArray(sizes.last)
-        var found = 0
-        var filled = 0 // 지금까지 더한 줄 수
-        var y0 = 0
-        while (y0 + ws <= h) {
-            for (y in maxOf(0, y0 - step) until y0) addRow(g, w, y, colSum, -1)
-            while (filled < y0 + ws) {
-                addRow(g, w, filled, colSum, 1)
-                val pref = rowPref[filled % ws]
-                if (filled > 0) {
-                    val r = filled * w
-                    var acc = 0
-                    for (x in 0 until w) {
-                        acc += abs(g[r + x] - g[r + x - w])
-                        pref[x + 1] = acc
-                    }
-                }
-                filled++
-            }
-            var x0 = 0
-            while (x0 + ws <= w) {
-                for (i in 1 until ws) col[i] = colSum[x0 + i]
-                if (maybeGrid(col, ws, sizes.first)) {
-                    for (i in 1 until ws) {
-                        val pref = rowPref[(y0 + i) % ws]
-                        row[i] = pref[x0 + ws] - pref[x0]
-                    }
-                    if (maybeGrid(row, ws, sizes.first)) {
-                        for (b in sizes) {
-                            if (gridLike(col, ws, b, sum, strong) && gridLike(row, ws, b, sum, strong)) { found++; break }
-                        }
-                    }
-                }
-                x0 += step
-            }
-            y0 += step
-        }
-        return found
-    }
-
-    private fun addRow(g: IntArray, w: Int, y: Int, colSum: IntArray, sign: Int) {
-        val r = y * w
-        for (x in 1 until w) colSum[x] += sign * abs(g[r + x] - g[r + x - 1])
-    }
-
-    /** 바둑판일 수 없는 창을 값싸게 먼저 거른다 (경계가 3줄도 없거나, 평평한 데가 너무 적음). */
-    private fun maybeGrid(prof: IntArray, ws: Int, minB: Int): Boolean {
-        var lines = 0
-        var busy = 0
-        for (i in 1 until ws) {
-            if (prof[i] > 5 * ws) lines++
-            if (prof[i] >= 8 * ws) busy++
-        }
-        if (lines < 3) return false
-        return busy <= (ws - 1) / minB + 1 + (ws - 1) / 2
-    }
-
-    /** 간격 b마다 뚜렷한 경계가 있고 칸 안은 거의 평평한지 (JPEG 잡티는 조금 봐줌). prof는 창 크기로 나누기 전 합. */
-    private fun gridLike(prof: IntArray, ws: Int, b: Int, sum: IntArray, strong: IntArray): Boolean {
-        for (o in 0 until b) { sum[o] = 0; strong[o] = 0 }
-        var total = 0
-        var o = 1 % b
-        for (i in 1 until ws) {
-            val v = prof[i]
-            sum[o] += v
-            total += v
-            if (v > 5 * ws) strong[o]++
-            if (++o == b) o = 0
-        }
-        for (k in 0 until b) {
-            if (strong[k] < 3) continue
-            // k와 같은 자리(1..ws-1)의 개수
-            val n = (ws - 1 - k) / b + (if (k == 0) 0 else 1)
-            val others = ws - 1 - n
-            if (n < 3 || others == 0) continue
-            val lm = sum[k].toFloat() / ws / n
-            val om = (total - sum[k]).toFloat() / ws / others
-            if (om < 4f && lm > maxOf(8f, om * 3f + 5f) && strong[k] >= n * 0.7f) return true
-        }
-        return false
     }
 }

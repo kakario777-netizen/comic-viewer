@@ -3,14 +3,16 @@ package com.kakario.comicviewer.censor
 import java.io.DataInputStream
 
 /**
- * 가림 표시를 찾는 아주 작은 학습 모델 (약 3만 개 숫자, 앱 안에 들어 있음).
- * 만화 쪽 위에 띠·모자이크를 얹은 그림으로 미리 학습해 둔 값으로 계산만 한다 — 인터넷·외부 서비스 안 씀.
- *
- * 입력: 긴 변 1280px 회색 그림. 출력: 8px 칸마다 [검은띠, 하얀띠, 모자이크]일 가능성 (0~1).
+ * 아주 작은 학습 모델 계산기. 만화 쪽 위에 띠·모자이크를 얹은 그림으로 미리 학습해 둔 값으로 계산만 한다
+ * — 인터넷·외부 서비스 안 씀. 값은 앱 안에 들어 있다.
  */
-internal object CensorNet {
-    const val LONG = 1280
-    const val KINDS = 3
+internal class CensorNet private constructor(private val res: String) {
+    companion object {
+        /** 1단계: 쪽 전체(긴 변 1280)를 훑어 8px 칸마다 [검은띠, 하얀띠, 모자이크] 의심 점수 */
+        val finder = CensorNet("/censor_net.bin")
+        /** 2단계: 의심 자리를 확대한 96px 조각이 [그냥 그림, 검은띠, 하얀띠, 모자이크] 중 무엇인지 */
+        val checker = CensorNet("/censor_check.bin")
+    }
 
     /** depth: 채널마다 따로 거르기 / 아니면 일반. relu·이전 값 더하기(skip)는 값 파일에 적힌 대로. */
     private class Layer(
@@ -20,7 +22,7 @@ internal object CensorNet {
     )
 
     private val layers: List<Layer> by lazy {
-        DataInputStream(CensorNet::class.java.getResourceAsStream("/censor_net.bin")!!.buffered()).use { d ->
+        DataInputStream(CensorNet::class.java.getResourceAsStream(res)!!.buffered()).use { d ->
             List(d.readInt()) {
                 val h = IntArray(9) { d.readInt() }
                 val nw = if (h[0] == 1) h[4] * h[1] * h[1] else h[5] * h[4] * h[1] * h[1]
@@ -32,6 +34,7 @@ internal object CensorNet {
         }
     }
 
+    /** p[종류][칸]: 로짓 */
     class Out(val w: Int, val h: Int, val p: Array<FloatArray>)
 
     fun run(gray: FloatArray, w0: Int, h0: Int): Out {
@@ -48,7 +51,6 @@ internal object CensorNet {
             if (l.addSaved) for (c in y.indices) { val a = y[c]; val s = saved!![c]; for (i in a.indices) a[i] += s[i] }
             x = y; w = ow; h = oh
         }
-        for (c in x) for (i in c.indices) c[i] = (1.0 / (1.0 + Math.exp(-c[i].toDouble()))).toFloat()
         return Out(w, h, x)
     }
 
