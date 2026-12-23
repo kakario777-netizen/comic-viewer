@@ -29,7 +29,7 @@ import kotlin.coroutines.coroutineContext
 
 /**
  * 모자이크·검은띠 검사: 썸네일 갱신이 끝난 폴더의 책을 한 권씩 열어 쪽마다 검사하고 결과를 기억한다.
- * 결과는 책장 표지 오른쪽 위에 (유모)·(검은띠)로 표시.
+ * 결과는 책장 표지 오른쪽 위에 (유모)·(띠가림)으로 표시.
  */
 class CensorScanner private constructor(private val context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -37,8 +37,8 @@ class CensorScanner private constructor(private val context: Context) {
     private val thumbs = ThumbnailLoader.get(context)
 
     // ───────── 결과 저장 (책 키 → 표시 비트)
-    private val file = File(context.filesDir, "censor-v6.tsv").also { // v6: 가는 하얀 띠 위주로 다시 학습한 모델
-        for (v in 1..5) File(context.filesDir, "censor-v$v.tsv").delete()
+    private val file = File(context.filesDir, "censor-v7.tsv").also { // v7: 띠 색 구분 없앰 + 화질 낮은 파일·일러스트까지 학습한 모델
+        for (v in 1..6) File(context.filesDir, "censor-v$v.tsv").delete()
     }
 
     /** 쪽별 점수(기준을 바꿔도 다시 검사하지 않게)와 그걸로 정한 표시. early = 중간에 끝낸 검사 */
@@ -61,9 +61,11 @@ class CensorScanner private constructor(private val context: Context) {
     private val results = loadMap(file)
 
     // ───────── 직접 고친 책의 점수 → 기준 맞추기
-    private val learnFile = File(context.filesDir, "censor-learn-v6.tsv").also { File(context.filesDir, "censor-learn.tsv").delete() }
+    private val learnFile = File(context.filesDir, "censor-learn-v7.tsv").also {
+        for (n in arrayOf("censor-learn.tsv", "censor-learn-v6.tsv")) File(context.filesDir, n).delete()
+    }
     private val learned = loadMap(learnFile)
-    @Volatile private var offset = FloatArray(3)
+    @Volatile private var offset = FloatArray(CensorJudge.KINDS)
 
     /** 기준 맞추기에 쓰인 책 수 */
     val lessonCount: Int get() = learned.keys.count { manual.containsKey(it) }
@@ -95,7 +97,7 @@ class CensorScanner private constructor(private val context: Context) {
 
     /** 정확도 확인용 기록: 책 이름·주소 없이 직접 넣은 표시와 점수만. */
     fun report(): String = buildString {
-        append("comic-viewer censor report v6\toffset ${offset.joinToString(",")}\n")
+        append("comic-viewer censor report v7\toffset ${offset.joinToString(",")}\n")
         for ((k, v) in learned) manual[k]?.let {
             append("$it\t${CensorJudge.decide(CensorJudge.decode(v.text), offset).flags}\t${v.line}\n")
         }
@@ -137,9 +139,9 @@ class CensorScanner private constructor(private val context: Context) {
 
     init { scope.launch { relearn() } }
 
-    /** null = 아직 검사 안 함. 비트: MOSAIC, BAR, WHITE. 직접 넣은 표시가 있으면 그게 먼저. */
+    /** null = 아직 검사 안 함. 비트: MOSAIC, BAR(띠가림). 직접 넣은 표시가 있으면 그게 먼저. */
     fun flags(origin: ThumbOrigin, entry: FileEntry): Int? =
-        manual[manualKey(origin, entry)] ?: verdict(thumbs.keyFor(origin, entry))?.flags
+        manual[manualKey(origin, entry)]?.let { CensorJudge.modern(it) } ?: verdict(thumbs.keyFor(origin, entry))?.flags
 
     fun autoFlags(origin: ThumbOrigin, entry: FileEntry): Int? = verdict(thumbs.keyFor(origin, entry))?.flags
 
@@ -305,7 +307,7 @@ class CensorScanner private constructor(private val context: Context) {
             val s = CensorJudge.score(r)
             scores.add(CensorJudge.Page(page, s))
             // 의심되는 쪽이 나오면 바로 앞뒤 쪽도 본다 (같은 장면이 이어지니까)
-            if (fast && (0..2).any { s[it] - offset[it] >= 1.5f }) {
+            if (fast && s.indices.any { s[it] - offset[it] >= 1.5f }) {
                 for (n in intArrayOf(page + 1, page - 1)) {
                     if (extra < 16 && n in 0 until total && seen.add(n)) { todo.addFirst(n); plan++; extra++ }
                 }
@@ -402,7 +404,6 @@ class CensorScanner private constructor(private val context: Context) {
 
         const val MOSAIC = CensorJudge.MOSAIC
         const val BAR = CensorJudge.BAR
-        const val WHITE = CensorJudge.WHITE
         const val ERASE = CensorJudge.ERASE
         /** 의심되는 쪽은 있는데 확실하지 않음 → 표지에 '?' */
         const val UNSURE = CensorJudge.UNSURE

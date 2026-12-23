@@ -1022,7 +1022,7 @@ private fun ShelfTile(
     }
 }
 
-/** 모자이크·띠 검사 결과: 표지 오른쪽 위 모서리에 반투명 딱지 (유모 / 검은띠 / 하얀띠, 아무것도 없으면 노모). */
+/** 모자이크·띠 검사 결과: 표지 오른쪽 위 모서리에 반투명 딱지 (유모 / 띠가림, 아무것도 없으면 노모). */
 @Composable
 private fun CensorBadges(origin: ThumbOrigin, entry: FileEntry, corner: Int, modifier: Modifier) {
     val ctx = LocalContext.current
@@ -1031,8 +1031,7 @@ private fun CensorBadges(origin: ThumbOrigin, entry: FileEntry, corner: Int, mod
     val f = remember(version, entry.path, entry.size, entry.modified) { scanner.flags(origin, entry) } ?: return
     val chips = buildList {
         if (f and com.kakario.comicviewer.censor.CensorScanner.MOSAIC != 0) add(Triple("유모", Color(0x99E65100), Color.White))
-        if (f and com.kakario.comicviewer.censor.CensorScanner.BAR != 0) add(Triple("검은띠", Color(0x99000000), Color.White))
-        if (f and com.kakario.comicviewer.censor.CensorScanner.WHITE != 0) add(Triple("하얀띠", Color(0xB3FFFFFF), Color.Black))
+        if (f and com.kakario.comicviewer.censor.CensorScanner.BAR != 0) add(Triple("띠가림", Color(0x99000000), Color.White))
         if (f and com.kakario.comicviewer.censor.CensorScanner.ERASE != 0) add(Triple("지움", Color(0x99616161), Color.White))
         if (f == com.kakario.comicviewer.censor.CensorScanner.UNSURE) add(Triple("?", Color(0x99616161), Color.White))
         if (isEmpty()) add(Triple("노모", Color(0x992E7D32), Color.White))
@@ -1478,8 +1477,7 @@ private fun CensorEditDialog(origin: ThumbOrigin, entry: FileEntry, onClose: () 
                 Spacer(Modifier.height(8.dp))
                 for ((bit, label) in listOf(
                     com.kakario.comicviewer.censor.CensorScanner.MOSAIC to "유모 (모자이크)",
-                    com.kakario.comicviewer.censor.CensorScanner.BAR to "검은띠",
-                    com.kakario.comicviewer.censor.CensorScanner.WHITE to "하얀띠",
+                    com.kakario.comicviewer.censor.CensorScanner.BAR to "띠가림 (검은띠·하얀띠)",
                     com.kakario.comicviewer.censor.CensorScanner.ERASE to "지움 (검게·하얗게 완전히 칠함)",
                 )) {
                     Row(
