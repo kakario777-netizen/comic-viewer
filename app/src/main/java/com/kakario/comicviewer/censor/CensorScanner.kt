@@ -37,26 +37,69 @@ class CensorScanner private constructor(private val context: Context) {
     private val thumbs = ThumbnailLoader.get(context)
 
     // ───────── 결과 저장 (책 키 → 표시 비트)
-    private val file = File(context.filesDir, "censor-v4.tsv").also { // v4: 학습 모델로 바뀌어 다시 검사
-        File(context.filesDir, "censor-v1.tsv").delete()
-        File(context.filesDir, "censor-v2.tsv").delete()
-        File(context.filesDir, "censor-v3.tsv").delete()
+    private val file = File(context.filesDir, "censor-v5.tsv").also { // v5: 쪽별 점수까지 저장
+        for (v in 1..4) File(context.filesDir, "censor-v$v.tsv").delete()
     }
-    /** 책 키 → "비트|근거 쪽" (예: "2|12,15") */
-    private val results = ConcurrentHashMap<String, String>().apply {
+
+    /** 쪽별 점수(기준을 바꿔도 다시 검사하지 않게)와 그걸로 정한 표시. early = 중간에 끝낸 검사 */
+    private class Scored(val early: Boolean, val text: String) {
+        @Volatile var verdict: CensorJudge.Verdict? = null
+        val line get() = (if (early) "e|" else "a|") + text
+    }
+
+    private fun parse(v: String) = Scored(v.startsWith("e|"), v.substringAfter('|', ""))
+
+    private fun loadMap(f: File) = ConcurrentHashMap<String, Scored>().apply {
         runCatching {
-            file.takeIf { it.exists() }?.forEachLine { line ->
+            f.takeIf { it.exists() }?.forEachLine { line ->
                 val i = line.lastIndexOf('\t')
-                if (i > 0) put(line.substring(0, i), line.substring(i + 1))
+                if (i > 0) put(line.substring(0, i), parse(line.substring(i + 1)))
             }
         }
     }
 
-    private fun bits(v: String?): Int? = v?.substringBefore('|')?.toIntOrNull()
+    private val results = loadMap(file)
+
+    // ───────── 직접 고친 책의 점수 → 기준 맞추기
+    private val learnFile = File(context.filesDir, "censor-learn.tsv")
+    private val learned = loadMap(learnFile)
+    @Volatile private var offset = FloatArray(3)
+
+    /** 기준 맞추기에 쓰인 책 수 */
+    val lessonCount: Int get() = learned.keys.count { manual.containsKey(it) }
+
+    private fun relearn() {
+        val o = CensorJudge.learn(learned.mapNotNull { (k, v) -> manual[k]?.let { CensorJudge.Lesson(it, CensorJudge.decode(v.text)) } })
+        if (!o.contentEquals(offset)) {
+            offset = o
+            for (r in results.values) r.verdict = null
+        }
+        _version.value++
+    }
+
+    private fun saveLesson(mk: String, r: Scored) {
+        learned[mk] = r
+        synchronized(this) { runCatching { learnFile.appendText("$mk\t${r.line}\n") } }
+    }
+
+    private fun verdict(key: String): CensorJudge.Verdict? {
+        val r = results[key] ?: return null
+        val v = r.verdict ?: CensorJudge.decide(CensorJudge.decode(r.text), offset).also { r.verdict = it }
+        // 일찍 끝낸 검사인데 기준이 바뀌어 근거가 모자라지면 '아직 검사 안 함'으로 본다
+        return if (r.early && (v.flags == 0 || v.flags == UNSURE)) null else v
+    }
 
     /** 자동 검사가 가림을 찾은 쪽 번호들 (1부터, 직접 확인용). */
     fun evidence(origin: ThumbOrigin, entry: FileEntry): String =
-        results[thumbs.keyFor(origin, entry)]?.substringAfter('|', "")?.replace(",", ", ") ?: ""
+        verdict(thumbs.keyFor(origin, entry))?.pages?.joinToString(", ") ?: ""
+
+    /** 정확도 확인용 기록: 책 이름·주소 없이 직접 넣은 표시와 점수만. */
+    fun report(): String = buildString {
+        append("comic-viewer censor report v5\toffset ${offset.joinToString(",")}\n")
+        for ((k, v) in learned) manual[k]?.let {
+            append("$it\t${CensorJudge.decide(CensorJudge.decode(v.text), offset).flags}\t${v.line}\n")
+        }
+    }
 
     private val _version = MutableStateFlow(0)
     /** 결과가 바뀔 때마다 올라감 (책장 다시 그리기용) */
@@ -85,18 +128,24 @@ class CensorScanner private constructor(private val context: Context) {
             runCatching { manualFile.writeText(manual.entries.joinToString("") { "${it.key}\t${it.value}\n" }) }
         }
         _version.value++
+        val r = results[thumbs.keyFor(origin, entry)]
+        scope.launch {
+            if (flags != null && r != null && !learned.containsKey(k)) saveLesson(k, r)
+            relearn()
+        }
     }
+
+    init { scope.launch { relearn() } }
 
     /** null = 아직 검사 안 함. 비트: MOSAIC, BAR, WHITE. 직접 넣은 표시가 있으면 그게 먼저. */
     fun flags(origin: ThumbOrigin, entry: FileEntry): Int? =
-        manual[manualKey(origin, entry)] ?: bits(results[thumbs.keyFor(origin, entry)])
+        manual[manualKey(origin, entry)] ?: verdict(thumbs.keyFor(origin, entry))?.flags
 
-    fun autoFlags(origin: ThumbOrigin, entry: FileEntry): Int? = bits(results[thumbs.keyFor(origin, entry)])
+    fun autoFlags(origin: ThumbOrigin, entry: FileEntry): Int? = verdict(thumbs.keyFor(origin, entry))?.flags
 
-    private fun save(key: String, r: Found) {
-        val v = "${r.flags}|${r.pages.joinToString(",")}"
-        results[key] = v
-        synchronized(this) { runCatching { file.appendText("$key\t$v\n") } }
+    private fun save(key: String, r: Scored) {
+        results[key] = r
+        synchronized(this) { runCatching { file.appendText("$key\t${r.line}\n") } }
         _version.value++
     }
 
@@ -145,12 +194,18 @@ class CensorScanner private constructor(private val context: Context) {
     @Synchronized
     fun enqueue(origin: ThumbOrigin, path: String, label: String, zips: List<FileEntry>) {
         if (settings.censorScan == 0) return
-        val need = zips.filter { it.isComicArchive && flags(origin, it) == null }
+        val books = zips.filter { it.isComicArchive }
+        // 직접 넣은 책도 표시는 그대로 두고 점수만 재서 기준 맞추는 데 쓴다 (맨 나중에, 정해진 수만큼만)
+        val lessons = books.filter { needsLesson(origin, it) }.take((MAX_LESSONS - learned.size).coerceAtLeast(0))
+        val need = books.filter { flags(origin, it) == null } + lessons
         if (need.isEmpty()) return
         queue.removeAll { it.origin == origin && it.path == path }
         queue.addLast(FolderJob(origin, path, label, need))
         if (worker?.isActive != true) worker = scope.launch { run() }
     }
+
+    private fun needsLesson(origin: ThumbOrigin, e: FileEntry) =
+        manualKey(origin, e).let { manual.containsKey(it) && !learned.containsKey(it) }
 
     @Synchronized
     fun stopAll() {
@@ -194,13 +249,15 @@ class CensorScanner private constructor(private val context: Context) {
                     if (settings.censorScan == 0) { stopAll(); return }
                     publish(job, i)
                     thumbs.paused.first { !it } // 만화 보는 중엔 쉼
-                    if (flags(job.origin, e) != null) continue // 검사했거나 직접 넣은 책은 패스
+                    if (flags(job.origin, e) != null && !needsLesson(job.origin, e)) continue // 이미 검사한 책은 패스
                     skipBook = false
                     val r = runCatching { scanBook(job.origin, e) { p, t -> publish(job, i, p, t) } }
                     if (skipBook) { skipBook = false; continue } // 건너뛴 책은 결과 저장 안 함
                     r.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
-                    // 검사하는 사이에 직접 넣었으면 자동 결과는 버림
-                    if (!isManual(job.origin, e)) r.getOrNull()?.let { save(thumbs.keyFor(job.origin, e), it) }
+                    r.getOrNull()?.let {
+                        save(thumbs.keyFor(job.origin, e), it)
+                        if (isManual(job.origin, e)) { saveLesson(manualKey(job.origin, e), it); relearn() }
+                    }
                 }
             }
         } finally {
@@ -209,17 +266,14 @@ class CensorScanner private constructor(private val context: Context) {
     }
 
     /** 책 한 권을 검사하면서 모으는 것 (일꾼 여럿이 같이 씀 → 잠그고 고침). */
-    private class Tally(val total: Int, val fast: Boolean) {
+    private class Tally(val total: Int, val fast: Boolean, val offset: FloatArray) {
         var plan = 0
         var done = 0
         var failed = 0
-        // 종류(검은띠·하얀띠·모자이크)별: 찾은 쪽, 그중 아주 확실한 쪽 수
-        private val hits = Array(3) { ArrayList<Int>() }
-        private val sure = IntArray(3)
+        private val scores = ArrayList<CensorJudge.Page>()
         private val todo = java.util.ArrayDeque<Int>()
         private val seen = HashSet<Int>()
         private var extra = 0
-        private var foundAt = -1
 
         init {
             if (fast && total > FAST_PAGES) {
@@ -238,8 +292,8 @@ class CensorScanner private constructor(private val context: Context) {
         }
 
         @Synchronized fun next(): Int? {
-            // 이미 확실히 찾았으면 다른 종류가 더 있는지 조금만 더 보고 끝 (빠르게일 때)
-            if (fast && foundAt >= 0 && done - foundAt >= 8) return null
+            // 한 종류로 확실히 기울었으면 끝 (빠르게일 때). 두세 쪽만 보고 끝내면 잘못 본 쪽에 끌려간다
+            if (fast && CensorJudge.settled(scores, offset)) return null
             return todo.pollFirst()
         }
 
@@ -248,65 +302,30 @@ class CensorScanner private constructor(private val context: Context) {
         @Synchronized fun put(page: Int, r: CensorDetector.PageResult?) {
             done++
             if (r == null) return
-            // 기준값보다 얼마나 높은지로 비교 (종류마다 점수 분포가 다름)
-            val m = floatArrayOf(
-                over(r.black, HIT[0]), over(r.white, HIT[1]),
-                when {
-                    r.mosaicWindows >= 8 -> 9f          // 바둑판 무늬가 넓게 확인됨
-                    r.mosaicWindows >= 3 -> 0.5f
-                    else -> over(r.mosaic, HIT[2])
-                },
-            )
-            // 하얀 띠 사이 검은 틈(또는 반대)이 같이 잡히므로 한 쪽에서는 더 뚜렷한 색 하나만 인정
-            if (m[0] >= m[1]) m[1] = -9f else m[0] = -9f
-            for (k in 0..2) if (m[k] >= 0) {
-                hits[k].add(page)
-                if (m[k] >= SURE) sure[k]++
-            }
-            val f = flags()
-            if (f and UNSURE.inv() != 0 && foundAt < 0) foundAt = done
-            // 의심되는 쪽이 나오면 바로 앞뒤 쪽을 먼저 본다 (같은 장면이 이어지니까)
-            if (fast && f and UNSURE.inv() == 0 && m.any { it >= 0 }) {
+            val s = CensorJudge.score(r)
+            scores.add(CensorJudge.Page(page, s))
+            // 의심되는 쪽이 나오면 바로 앞뒤 쪽도 본다 (같은 장면이 이어지니까)
+            if (fast && (0..2).any { s[it] >= offset[it] }) {
                 for (n in intArrayOf(page + 1, page - 1)) {
                     if (extra < 16 && n in 0 until total && seen.add(n)) { todo.addFirst(n); plan++; extra++ }
                 }
             }
         }
 
-        private fun over(p: Float, t: Float): Float {
-            fun logit(x: Float) = Math.log(x.coerceIn(1e-4f, 0.9999f) / (1.0 - x.coerceIn(1e-4f, 0.9999f))).toFloat()
-            return logit(p) - logit(t)
-        }
-
-        private fun solid(k: Int) = hits[k].size >= 2 || sure[k] >= 1
-
-        @Synchronized fun flags(): Int {
-            var f = 0
-            if (solid(2)) f = f or MOSAIC
-            // 두 색이 다 나왔어도 한쪽이 훨씬 적으면 잘못 본 것으로 봄
-            if (solid(0) && hits[0].size * 3 > hits[1].size) f = f or BAR
-            if (solid(1) && hits[1].size * 3 > hits[0].size) f = f or WHITE
-            // 확실하진 않은데 의심되는 쪽이 있으면 '노모'라고 단정하지 않는다
-            if (f == 0 && hits.any { it.isNotEmpty() }) f = UNSURE
-            return f
-        }
-
-        /** 근거가 된 쪽 번호 (1부터, 많으면 앞의 8개). */
-        @Synchronized fun pages(): List<Int> = hits.flatMap { it }.distinct().sorted().take(8).map { it + 1 }
+        @Synchronized fun result() = Scored(early = todo.isNotEmpty(), CensorJudge.encode(scores))
+        @Synchronized fun flags() = CensorJudge.decide(scores, offset).flags
     }
-
-    private class Found(val flags: Int, val pages: List<Int>)
 
     /**
      * 책 한 권 검사. 반환: 표시 비트, 제대로 못 읽었으면 null (결과로 남기지 않고 다음에 다시).
      * 일꾼 [WORKERS]개가 각자 연결로 받으면서 바로 검사한다.
      */
-    private suspend fun scanBook(origin: ThumbOrigin, entry: FileEntry, onPage: (Int, Int) -> Unit): Found? = coroutineScope {
+    private suspend fun scanBook(origin: ThumbOrigin, entry: FileEntry, onPage: (Int, Int) -> Unit): Scored? = coroutineScope {
         val me = coroutineContext[Job]
         val pages = withSource(origin, entry, 0) { src -> ZipCover.listEntries(src)?.let { ZipCover.imagePages(it) } }
         if (pages.isNullOrEmpty()) return@coroutineScope null
-        val tally = Tally(pages.size, fast = settings.censorScan == 1)
-        fun stop() = me?.isActive == false || skipBook || isManual(origin, entry)
+        val tally = Tally(pages.size, fast = settings.censorScan == 1, offset = offset)
+        fun stop() = me?.isActive == false || skipBook
 
         (0 until minOf(WORKERS, pages.size)).map { slot ->
             launch {
@@ -346,7 +365,7 @@ class CensorScanner private constructor(private val context: Context) {
         val f = tally.flags()
         // 끝까지 못 봤는데 아무것도 못 찾았으면 '노모'라고 하지 않는다
         val incomplete = tally.next() != null || tally.done == tally.failed
-        if ((f == 0 || f == UNSURE) && incomplete) null else Found(f, tally.pages())
+        if ((f == 0 || f == UNSURE) && incomplete) null else tally.result()
     }
 
     private val ftpConns = ConcurrentHashMap<String, FtpBrowser>()
@@ -378,17 +397,15 @@ class CensorScanner private constructor(private val context: Context) {
         /** '빠르게'에서 골라 보는 쪽 수 */
         private const val FAST_PAGES = 40
 
-        const val MOSAIC = 1
-        const val BAR = 2
-        const val WHITE = 4
-        const val ERASE = 8
-        /** 의심되는 쪽은 있는데 확실하지 않음 → 표지에 '?' */
-        const val UNSURE = 16
+        /** 기준 맞추기에 쓰는, 직접 고친 책의 최대 수 */
+        private const val MAX_LESSONS = 60
 
-        /** 한 쪽에 있다고 볼 점수 [검은띠, 하얀띠, 모자이크]. 실제 만화 쪽과 거기 띠를 얹은 쪽 수천 장으로 맞춘 값 */
-        private val HIT = floatArrayOf(0.955f, 0.90f, 0.88f)
-        /** 기준보다 이만큼(로짓) 높으면 한 쪽만으로도 인정 */
-        private const val SURE = 9f
+        const val MOSAIC = CensorJudge.MOSAIC
+        const val BAR = CensorJudge.BAR
+        const val WHITE = CensorJudge.WHITE
+        const val ERASE = CensorJudge.ERASE
+        /** 의심되는 쪽은 있는데 확실하지 않음 → 표지에 '?' */
+        const val UNSURE = CensorJudge.UNSURE
 
         @Volatile private var instance: CensorScanner? = null
         fun get(context: Context): CensorScanner =

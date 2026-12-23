@@ -1498,11 +1498,11 @@ private fun CensorEditDialog(origin: ThumbOrigin, entry: FileEntry, onClose: () 
                 Spacer(Modifier.height(6.dp))
                 Text(
                     when {
-                        wasManual -> "직접 넣은 표시예요. 자동 검사는 이 책을 건너뛰어요."
+                        wasManual -> "직접 넣은 표시예요. 자동 검사가 바꾸지 않아요."
                         auto != null -> (if (auto == com.kakario.comicviewer.censor.CensorScanner.UNSURE) "의심되는 쪽이 있는데 확실하지 않아요." else "지금은 자동 검사 결과예요.") +
                             scanner.evidence(origin, entry).let { if (it.isEmpty()) "" else "\n찾은 쪽: $it" } +
                             "\n저장하면 직접 넣은 표시가 우선이 돼요."
-                        else -> "아직 검사 전이에요. 저장하면 자동 검사는 이 책을 건너뛰어요."
+                        else -> "아직 검사 전이에요. 저장하면 직접 넣은 표시가 우선이에요."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

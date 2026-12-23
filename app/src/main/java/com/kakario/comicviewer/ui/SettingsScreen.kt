@@ -297,6 +297,38 @@ fun SettingsScreen(
                 )
                 OutlinedButton(onClick = { scanner.clearAll() }) { Text("결과 지우기") }
             }
+            val censorVer by scanner.version.collectAsState()
+            val lessons = remember(censorVer) { scanner.lessonCount }
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "틀린 표지를 꾹 눌러 고치면 그 책들을 보고 기준을 스스로 맞춰요 (6권부터, 지금 ${lessons}권). '기록 보내기'에는 책 이름·그림 없이 점수만 들어가요.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedButton(
+                    enabled = lessons > 0,
+                    onClick = {
+                        runCatching {
+                            val f = java.io.File(context.cacheDir, "report/censor-report.txt")
+                            f.parentFile?.mkdirs()
+                            f.writeText(scanner.report())
+                            val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".files", f)
+                            val send = android.content.Intent(android.content.Intent.ACTION_SEND)
+                                .setType("text/plain")
+                                .putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                                .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            send.clipData = android.content.ClipData.newRawUri(null, uri)
+                            context.startActivity(android.content.Intent.createChooser(send, "검사 기록 보내기"))
+                        }
+                    },
+                ) { Text("기록 보내기") }
+            }
 
             Divider()
 

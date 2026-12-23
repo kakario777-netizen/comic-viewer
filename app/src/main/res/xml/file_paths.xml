@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 업데이트 APK를 설치 화면에 넘길 때 쓰는 경로 -->
+<!-- 업데이트 APK를 설치 화면에 넘길 때, 검사 기록을 공유할 때 쓰는 경로 -->
 <paths>
     <cache-path name="update" path="update/" />
+    <cache-path name="report" path="report/" />
 </paths>
